@@ -1,0 +1,368 @@
+// Copyright © 2026 Michael Shields
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package zota
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	battery    = "Battery"
+	available  = "available"
+	updating   = "updating"
+	scheduled  = "scheduled"
+	recovering = "recovering"
+	checking   = "preflight"
+	sent       = "requested"
+	canceling  = "unscheduling"
+	otaPath    = "bridge/request/device/ota_update/"
+)
+
+// Attempt is recorded before sending any request that can start firmware transfer.
+type Attempt struct {
+	Address, Release, Stage, Transaction, Expected string
+	Target                                         uint32
+	Started, Since, ReadAt                         time.Time
+	Owned                                          bool
+	Uncertain                                      bool
+}
+
+// Journal is the single retained checkpoint for the active writer.
+type Journal struct {
+	Active    *Attempt
+	Releases  map[string]*Release
+	Cooldowns map[string]time.Time
+	LastProbe time.Time
+}
+
+// NewJournal initializes a checkpoint for a new installation.
+func NewJournal() Journal {
+	return Journal{Releases: map[string]*Release{}, Cooldowns: map[string]time.Time{}}
+}
+
+// Request carries a non-retained Z2M operation after its checkpoint is acknowledged.
+type Request struct {
+	Topic string
+	Body  map[string]any
+}
+
+func (j *Journal) release(key string) Release {
+	if r := j.Releases[key]; r != nil {
+		return *r
+	}
+	return Release{}
+}
+
+func meshBusy(m *Mesh) bool {
+	for _, d := range m.Devices {
+		if d.Phase == updating || d.Phase == scheduled || d.Supported && !d.Reported {
+			return true
+		}
+	}
+	return false
+}
+
+func (j *Journal) candidate(m *Mesh, now time.Time) *Observation {
+	if !m.Ready() || j.Active != nil || meshBusy(m) {
+		return nil
+	}
+	var best *Observation
+	for _, addr := range slices.Sorted(maps.Keys(m.Devices)) {
+		d := m.Devices[addr]
+		if d.Reason(now, j.release(d.Key()), j.Cooldowns[addr]) != "" {
+			continue
+		}
+		if best == nil || best.PowerSource == battery && d.PowerSource != battery ||
+			(best.PowerSource == battery) == (d.PowerSource == battery) && d.QuietSince.Before(best.QuietSince) {
+			best = d
+		}
+	}
+	return best
+}
+
+func command(a *Attempt, op string) *Request {
+	return &Request{otaPath + op, map[string]any{"id": a.Address, "transaction": a.Transaction}}
+}
+
+func read(d *Observation) *Request {
+	body := map[string]any{"state": ""}
+	if d.RestoreProperty != "" {
+		body[d.RestoreProperty] = ""
+	}
+	return &Request{d.Address + "/get", body}
+}
+
+func (j *Journal) outcome(a *Attempt, now time.Time, reason string) {
+	r := j.Releases[a.Release]
+	if r == nil {
+		r = &Release{}
+		j.Releases[a.Release] = r
+	}
+	if reason == "" {
+		r.Verify(a.Address, now)
+	} else {
+		r.Hold = fmt.Sprintf("%s: %s", a.Address, reason)
+	}
+	j.Active = nil
+}
+
+func (j *Journal) cooldown(now time.Time) {
+	j.Cooldowns[j.Active.Address] = now.Add(7 * 24 * time.Hour)
+	j.Active = nil
+}
+
+// Tick advances one operation using only observations from this connection.
+func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
+	if !m.Ready() {
+		return nil
+	}
+	if a := j.Active; a != nil {
+		d := m.Devices[a.Address]
+		if d == nil {
+			return nil
+		}
+		switch a.Stage {
+		case checking:
+			if now.Sub(a.Since) > time.Minute {
+				j.cooldown(now)
+			}
+		case scheduled:
+			if a.Owned && d.Phase == scheduled && now.Sub(a.Since) >= 48*time.Hour {
+				a.Stage = canceling
+				a.Transaction = tx
+				return command(a, "unschedule")
+			}
+		case recovering:
+			limit := time.Hour
+			if d.PowerSource == battery {
+				limit = 48 * time.Hour
+			}
+			if now.Sub(a.Since) >= limit {
+				j.outcome(a, now, "recovery deadline expired")
+				return nil
+			}
+			if d.Actuator && d.Online && now.Sub(a.ReadAt) >= time.Minute {
+				a.ReadAt = now
+				return read(d)
+			}
+		case sent, updating, canceling:
+			if now.Sub(a.Since) >= 48*time.Hour && d.Phase != scheduled && d.Phase != updating {
+				j.outcome(a, now, "unconfirmed operation")
+			}
+		default:
+		}
+		return nil
+	}
+	d := j.candidate(m, now)
+	if d == nil {
+		if !meshBusy(m) && now.Sub(j.LastProbe) >= 24*time.Hour {
+			for _, addr := range slices.Sorted(maps.Keys(m.Devices)) {
+				p := m.Devices[addr]
+				if p.Supported && p.Online && strings.HasPrefix(p.PowerSource, "Mains") && p.Reported &&
+					p.Phase == "" && now.Sub(p.QuietSince) >= time.Hour {
+					j.LastProbe = now
+					return command(&Attempt{Address: addr, Transaction: tx}, "check")
+				}
+			}
+		}
+		return nil
+	}
+	a := &Attempt{
+		Address: d.Address, Release: d.Key(), Stage: checking, Transaction: tx, Expected: d.Output, Target: d.Target,
+		Started: now, Since: now, Owned: true,
+	}
+	j.Active = a
+	if d.Actuator {
+		return read(d)
+	}
+	a.Stage = sent
+	return command(a, "schedule")
+}
+
+// Response handles only replies belonging to the outstanding transaction.
+func (j *Journal) Response(op, status, tx string, now time.Time) {
+	a := j.Active
+	if a == nil || !a.Owned || tx != a.Transaction {
+		return
+	}
+	switch op {
+	case "unschedule":
+		if a.Stage == canceling && status == "ok" {
+			j.cooldown(now)
+		}
+	case "schedule", "update":
+		if a.Stage != sent && a.Stage != updating {
+			return
+		}
+		if status != "ok" {
+			j.cooldown(now)
+			return
+		}
+		a.Since = now
+		if op == "schedule" {
+			a.Stage = scheduled
+		} else {
+			a.Stage = recovering
+		}
+	default:
+	}
+}
+
+// ReportEvent describes a single device publication.
+type ReportEvent struct {
+	Fields   map[string]any
+	Retained bool
+}
+
+// Report advances recovery from device-originated evidence or retained bridge state.
+func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event ReportEvent, now time.Time) *Request {
+	fields, retained := event.Fields, event.Retained
+	a := j.Active
+	if a == nil && !retained && before.Available && before.Target > before.Installed &&
+		(d.Phase == updating || d.Installed == before.Target) {
+		a = &Attempt{
+			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output,
+			Target: before.Target, Started: now, Since: now,
+		}
+		j.Active = a
+	}
+	if a == nil || a.Address != d.Address {
+		return nil
+	}
+	if a.Stage == checking {
+		if retained || !d.LastSeen.After(a.Started) || fields[d.RestoreProperty] == nil || fields["state"] == nil {
+			return nil
+		}
+		if d.Reason(now, j.release(a.Release), j.Cooldowns[d.Address]) != "" || meshBusy(m) || d.Key() != a.Release {
+			j.Active = nil
+			return nil
+		}
+		a.Stage = sent
+		a.Since = now
+		if d.PowerSource == battery {
+			return command(a, "schedule")
+		}
+		return command(a, "update")
+	}
+	if a.Stage != recovering {
+		switch {
+		case d.Installed == a.Target && d.Phase == "idle":
+			a.Stage = recovering
+			a.Since = now
+		case d.Phase == updating:
+			a.Stage = updating
+		case d.Phase == scheduled && a.Stage == sent:
+			a.Stage = scheduled
+		case !retained && before.Phase == updating && d.Phase == available && d.Installed != a.Target:
+			if a.Owned && d.PowerSource == battery {
+				a.Stage = scheduled
+			} else {
+				j.cooldown(now)
+			}
+		default:
+		}
+		return nil
+	}
+	if retained || !d.Online || d.Installed != a.Target || !d.LastSeen.After(a.Since) || a.Uncertain {
+		return nil
+	}
+	if d.Actuator {
+		if fields["state"] == nil || a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) {
+			return nil
+		}
+		if d.Output != a.Expected {
+			j.outcome(a, now, "expected "+a.Expected+", observed "+d.Output)
+			return nil
+		}
+	}
+	j.outcome(a, now, "")
+	return nil
+}
+
+// UserCommand tracks intended output while an actuator is being upgraded.
+func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any) {
+	a := j.Active
+	if a == nil {
+		return
+	}
+	target, attr, ok := strings.Cut(topic+"/", "/set/")
+	if !ok {
+		return
+	}
+	ids, found := m.routes[target]
+	if !found {
+		prefix, _, _ := strings.CutLast(target, "/")
+		ids = m.routes[prefix]
+	}
+	if !slices.Contains(ids, a.Address) {
+		return
+	}
+	if a.Stage == checking {
+		j.Active = nil
+		return
+	}
+	state := stringValue(fields["state"])
+	if state == "ON" || state == "OFF" {
+		a.Expected = state
+		a.Uncertain = false
+	} else if state != "" || attr == "brightness/" || fields["brightness"] != nil {
+		a.Uncertain = true
+	}
+}
+
+// Snapshot describes the current queue without starting an update.
+func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
+	s := Status{Mode: mode, Ready: m.Ready(), Updated: now.UTC().Format(time.RFC3339)}
+	s.Decision = "Waiting for an eligible device"
+	if !s.Ready {
+		s.Decision = "Waiting for Zigbee2MQTT"
+	}
+	if d := j.candidate(m, now); d != nil {
+		s.Decision = "Next device: " + d.Name
+	}
+	if a := j.Active; a != nil {
+		s.Attempt = a.Address + " · " + a.Stage
+		s.Decision = "Monitoring firmware operation"
+	}
+	for _, key := range slices.Sorted(maps.Keys(j.Releases)) {
+		if r := j.Releases[key]; r.Hold != "" {
+			s.Holds = append(s.Holds, key+" · "+r.Hold)
+		}
+	}
+	for _, addr := range slices.Sorted(maps.Keys(m.Devices)) {
+		d := m.Devices[addr]
+		r := j.release(d.Key())
+		retry := j.Cooldowns[addr]
+		reason := d.Reason(now, r, retry)
+		if reason == "" {
+			reason = "eligible"
+		}
+		next := r.Next()
+		if retry.After(next) {
+			next = retry
+		}
+		nextText := ""
+		if next.After(now) {
+			nextText = next.UTC().Format(time.RFC3339)
+		}
+		s.Devices = append(s.Devices,
+			DeviceRow{d.Name, d.Model, fmt.Sprintf("%d → %d", d.Installed, d.Target), reason, nextText})
+	}
+	return s
+}
