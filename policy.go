@@ -24,10 +24,11 @@ const previous = "previous"
 
 // Device holds the observations used to select one firmware recipient.
 type Device struct {
-	Name, Address, Vendor, Model, PowerSource, Output, Restore                  string
-	Installed, Target                                                           uint32
-	Available, Online, Supported, Actuator, MeteredSwitch, ZeroLoad, LowBattery bool
-	QuietSince                                                                  time.Time
+	Name, Address, Vendor, Model, PowerSource, Output, Restore        string
+	Installed, Target                                                 uint32
+	Available, Online, Supported, Actuator, MeteredSwitch, LowBattery bool
+	Watts                                                             *float64
+	QuietSince                                                        time.Time
 }
 
 // Release identifies firmware whose recovery evidence can be shared.
@@ -59,30 +60,67 @@ func (r *Release) Next() time.Time {
 	return r.Last.Add(delays[min(len(r.Recovered), len(delays)-1)])
 }
 
+func (d Device) standbyLoad() bool {
+	return d.Watts != nil && *d.Watts >= 0 && *d.Watts <= 0.5
+}
+
+func (d Device) blockers(now time.Time, release Release, retry time.Time) []string {
+	var reasons []string
+	switch {
+	case !d.Supported:
+		reasons = append(reasons, "OTA unavailable")
+	case !d.Available || d.Target <= d.Installed || d.Model == "" || d.Vendor == "":
+		reasons = append(reasons, "no confirmed upgrade")
+	default:
+	}
+	if !d.Online {
+		reasons = append(reasons, "offline")
+	}
+	if release.Hold != "" {
+		reasons = append(reasons, "release held")
+	}
+	if now.Before(retry) {
+		reasons = append(reasons, "device cooldown")
+	}
+	if now.Before(release.Next()) {
+		reasons = append(reasons, "observing release")
+	}
+	if d.QuietSince.IsZero() || now.Sub(d.QuietSince) < time.Hour {
+		reasons = append(reasons, "needs one quiet hour")
+	}
+	if d.PowerSource == battery && d.LowBattery {
+		reasons = append(reasons, "low battery")
+	}
+	if d.PowerSource != battery && !strings.HasPrefix(d.PowerSource, "Mains") {
+		reasons = append(reasons, "unknown power source")
+	}
+	if d.Actuator {
+		switch d.Output {
+		case "OFF":
+			if d.Restore != previous {
+				reasons = append(reasons, "OFF requires restore previous")
+			}
+		case "ON":
+			switch {
+			case !d.MeteredSwitch || d.Restore != "on" || !strings.HasPrefix(d.PowerSource, "Mains"):
+				reasons = append(reasons, "output ON")
+			case d.Watts == nil:
+				reasons = append(reasons, "standby power unknown")
+			case !d.standbyLoad():
+				reasons = append(reasons, "load exceeds 0.5 W")
+			default:
+			}
+		default:
+			reasons = append(reasons, "output unknown")
+		}
+	}
+	return reasons
+}
+
 // Reason returns the first condition preventing an upgrade.
 func (d Device) Reason(now time.Time, release Release, retry time.Time) string {
-	switch {
-	case !d.Supported || !d.Available || d.Target <= d.Installed || d.Model == "" || d.Vendor == "":
-		return "no confirmed upgrade"
-	case !d.Online:
-		return "offline"
-	case release.Hold != "":
-		return "release held"
-	case now.Before(retry):
-		return "device cooldown"
-	case now.Before(release.Next()):
-		return "observing release"
-	case d.QuietSince.IsZero() || now.Sub(d.QuietSince) < time.Hour:
-		return "observing activity"
-	case d.PowerSource == "Battery" && d.LowBattery:
-		return "low battery"
-	case d.PowerSource != "Battery" && !strings.HasPrefix(d.PowerSource, "Mains"):
-		return "unknown power source"
-	case d.Actuator && d.Restore != previous:
-		return "restore previous unconfirmed"
-	case d.Actuator && d.Output != "OFF" && (!d.MeteredSwitch || d.Output != "ON" || !d.ZeroLoad):
-		return "output in use or unknown"
-	default:
-		return ""
+	if reasons := d.blockers(now, release, retry); len(reasons) > 0 {
+		return reasons[0]
 	}
+	return ""
 }

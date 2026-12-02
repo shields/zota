@@ -59,12 +59,18 @@ func TestEligibility(t *testing.T) {
 		{func(*Device) {}, Release{Hold: "recovery"}, time.Time{}, "release held"},
 		{func(*Device) {}, Release{}, now.Add(time.Second), "device cooldown"},
 		{func(*Device) {}, Release{Last: now, Recovered: map[string]bool{"sample": true}}, time.Time{}, "observing release"},
-		{func(d *Device) { d.QuietSince = now }, Release{}, time.Time{}, "observing activity"},
+		{func(d *Device) { d.QuietSince = now }, Release{}, time.Time{}, "needs one quiet hour"},
 		{func(d *Device) { d.PowerSource = "Battery"; d.LowBattery = true }, Release{}, time.Time{}, "low battery"},
 		{func(d *Device) { d.PowerSource = "" }, Release{}, time.Time{}, "unknown power source"},
-		{func(d *Device) { d.Restore = "on" }, Release{}, time.Time{}, "restore previous unconfirmed"},
-		{func(d *Device) { d.Output = "ON" }, Release{}, time.Time{}, "output in use or unknown"},
-		{func(d *Device) { d.Output = "ON"; d.MeteredSwitch = true; d.ZeroLoad = true }, Release{}, time.Time{}, ""},
+		{func(d *Device) { d.Restore = "on" }, Release{}, time.Time{}, "OFF requires restore previous"},
+		{func(d *Device) { d.Output = "ON" }, Release{}, time.Time{}, "output ON"},
+		{
+			func(d *Device) { d.Output = "ON"; d.MeteredSwitch = true; d.Watts = new(0.0) },
+			Release{},
+			time.Time{},
+			"output ON",
+		},
+		{func(d *Device) { d.Output = "" }, Release{}, time.Time{}, "output unknown"},
 	}
 	for _, tt := range tests {
 		dev := d

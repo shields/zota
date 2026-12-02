@@ -336,7 +336,8 @@ func TestRecoveryFailures(t *testing.T) {
 	d.RestoreProperty = "power_on_behavior"
 	report.Fields[d.RestoreProperty] = previous
 	clear(j.Cooldowns)
-	if got := j.Report(&m, d, *d, report, d.LastSeen); got == nil || got.Topic != otaPath+"schedule" {
+	j.Active.Expected = "OFF"
+	if got := j.Report(&m, d, *d, report, d.LastSeen); got == nil || got.Topic != otaPath+"update" {
 		t.Fatal(got)
 	}
 }

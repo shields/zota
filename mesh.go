@@ -269,7 +269,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	}
 	if len(fields) == 0 {
 		d.Reported = false
-		d.ZeroLoad = false
+		d.Watts = nil
 		d.LastSeen = time.Time{}
 		d.Phase = ""
 		d.Installed = 0
@@ -300,14 +300,17 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		}
 	}
 	if v, ok := fields["power"]; ok && d.MeteredSwitch {
-		zero := v == float64(0)
-		if zero != d.ZeroLoad {
+		wasStandby := d.standbyLoad()
+		d.Watts = nil
+		if watts, valid := v.(float64); valid && watts >= 0 {
+			d.Watts = &watts
+		}
+		if wasStandby != d.standbyLoad() {
 			if _, known := d.fields["power"]; known && !retained {
 				d.lastUse = now
 			}
 			d.QuietSince = now
 		}
-		d.ZeroLoad = zero
 	}
 	if v, ok := fields["action"].(string); ok && v != "" && !retained {
 		d.lastUse = now
@@ -324,9 +327,13 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	low, known := d.fields["battery_low"].(bool)
 	d.LowBattery = known && low
 	v := d.fields[d.RestoreProperty]
-	d.Restore = ""
+	oldRestore := d.Restore
+	d.Restore = stringValue(v)
 	if v == previous || (d.RestoreProperty == "stateAfterPowerRestored" && v == float64(255)) {
 		d.Restore = previous
+	}
+	if oldRestore != d.Restore {
+		d.QuietSince = now
 	}
 	d.LastSeen = time.Time{}
 	if seen, ok := fields["last_seen"].(string); ok {

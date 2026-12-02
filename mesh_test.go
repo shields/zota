@@ -32,6 +32,74 @@ const (
 "power":0,"update":{"state":"available","installed_version":1,"latest_version":2}}`
 )
 
+func TestStandbySwitch(t *testing.T) {
+	t.Parallel()
+	var m Mesh
+	j := NewJournal()
+	now := time.Now()
+	send := func(topic, data string) {
+		t.Helper()
+		if _, err := m.Receive(topic, []byte(data), false, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("bridge/devices", catalog)
+	send("bridge/groups", groups)
+	send("bridge/state", `{"state":"online"}`)
+	d := m.Devices["a"]
+	send(d.Name+"/availability", `{"state":"online"}`)
+	send(d.Name, report)
+	send(d.Name, `{"state":"ON","power_on_behavior":"on","power":0.2}`)
+	for _, sample := range []struct{ value, reason string }{
+		{"null", "standby power unknown"}, {"-1", "standby power unknown"}, {"0.501", "load exceeds 0.5 W"}, {"0.5", ""},
+	} {
+		send(d.Name, `{"power":`+sample.value+`}`)
+		now = now.Add(time.Hour)
+		if got := d.Reason(now, Release{}, time.Time{}); got != sample.reason {
+			t.Fatalf("%s: %q", sample.value, got)
+		}
+	}
+	send(d.Name, `{"power":100}`)
+	send(d.Name, `{"power":0.2}`)
+	if j.Tick(&m, now, "early") != nil {
+		t.Fatal("high load did not reset standby interval")
+	}
+	now = now.Add(time.Hour)
+	send(d.Name, `{"power":0.4}`)
+	req := j.Tick(&m, now, "check")
+	if req == nil || req.Topic != "a/get" || req.Body["power"] != "" {
+		t.Fatal(req)
+	}
+	now = now.Add(time.Second)
+	d.LastSeen = now
+	evidence := ReportEvent{Fields: map[string]any{"state": "ON", d.RestoreProperty: "on"}}
+	changed := *j.Active
+	changed.Expected = "OFF"
+	other := j
+	other.Active = &changed
+	if other.Report(&m, d, *d, evidence, now) != nil || other.Active != nil {
+		t.Fatal("output changed during preflight")
+	}
+	if j.Report(&m, d, *d, evidence, now) != nil {
+		t.Fatal("cached watts passed preflight")
+	}
+	evidence.Fields = map[string]any{"power": 0.4}
+	if req = j.Report(&m, d, *d, evidence, now); req == nil || req.Topic != otaPath+"update" {
+		t.Fatal(req)
+	}
+	j.Response("update", "ok", "check", now)
+	d.Installed = d.Target
+	d.Phase = idle
+	j.Tick(&m, now, "read")
+	now = now.Add(time.Second)
+	d.LastSeen = now
+	evidence.Fields = map[string]any{"state": "ON", d.RestoreProperty: "on"}
+	j.Report(&m, d, *d, evidence, now)
+	if j.Active != nil || !j.Releases[d.Key()].Recovered[d.Address] {
+		t.Fatal("missing verified restore-on recovery")
+	}
+}
+
 func TestMesh(t *testing.T) {
 	t.Parallel()
 	var m Mesh
@@ -64,7 +132,7 @@ func TestMesh(t *testing.T) {
 	send(name+"/availability", `{"state":"online"}`, true)
 	send(name, report, true)
 	d := m.Devices["a"]
-	if d.Reason(now.Add(time.Hour), Release{}, time.Time{}) != "" || d.Target != 2 || !d.ZeroLoad {
+	if d.Reason(now.Add(time.Hour), Release{}, time.Time{}) != "" || d.Target != 2 || !d.standbyLoad() {
 		t.Fatal(d)
 	}
 	baseline := d.QuietSince

@@ -50,6 +50,8 @@ type Attempt struct {
 	Owned                                          bool
 	Uncertain                                      bool
 	ReadState, ReadRestore                         bool
+	ExpectedRestore                                string
+	ReadPower                                      bool
 }
 
 // Journal is the single retained checkpoint for the active writer.
@@ -139,6 +141,9 @@ func command(a *Attempt, op string) *Request {
 
 func read(d *Observation) *Request {
 	body := map[string]any{stateField: ""}
+	if d.Output == "ON" && d.MeteredSwitch && d.Restore == "on" {
+		body["power"] = ""
+	}
 	if d.RestoreProperty != "" {
 		body[d.RestoreProperty] = ""
 	}
@@ -237,7 +242,8 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 		return nil
 	}
 	a := &Attempt{
-		Address: d.Address, Release: d.Key(), Stage: checking, Transaction: tx, Expected: d.Output, Target: d.Target,
+		Address: d.Address, Release: d.Key(), Stage: checking, Transaction: tx,
+		Expected: d.Output, ExpectedRestore: d.Restore, Target: d.Target,
 		Started: now, Since: now, Owned: true,
 	}
 	j.Active = a
@@ -284,6 +290,7 @@ type ReportEvent struct {
 }
 
 func (a *Attempt) readback(d *Observation, fields map[string]any) bool {
+	a.ReadPower = a.ReadPower || fields["power"] != nil
 	a.ReadState = a.ReadState || fields[stateField] != nil
 	a.ReadRestore = a.ReadRestore || fields[d.RestoreProperty] != nil
 	return a.ReadState && a.ReadRestore
@@ -296,7 +303,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 	if a == nil && !retained && before.Available && before.Target > before.Installed &&
 		(d.Phase == updating || d.Installed == before.Target) {
 		a = &Attempt{
-			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output,
+			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output, ExpectedRestore: before.Restore,
 			Target: before.Target, Started: now, Since: now,
 		}
 		j.Active = a
@@ -313,11 +320,15 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 			j.Active = nil
 			return nil
 		}
+		if d.Restore != cmp.Or(a.ExpectedRestore, previous) || d.Output != a.Expected {
+			j.Active = nil
+			return nil
+		}
+		if a.Expected == "ON" && !a.ReadPower {
+			return nil
+		}
 		a.Stage = sent
 		a.Since = now
-		if d.PowerSource == battery {
-			return command(a, opSchedule)
-		}
 		return command(a, "update")
 	}
 	if a.Stage != recovering {
@@ -347,8 +358,9 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		if a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) || !a.readback(d, fields) {
 			return nil
 		}
-		if d.Restore != previous {
-			j.outcome(a, now, "restore previous no longer confirmed")
+		expectedRestore := cmp.Or(a.ExpectedRestore, previous)
+		if d.Restore != expectedRestore {
+			j.outcome(a, now, "expected restore "+expectedRestore+", observed "+d.Restore)
 			return nil
 		}
 		if d.Output != a.Expected {
