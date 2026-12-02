@@ -1,0 +1,9 @@
+{
+  "name": "zota-format",
+  "private": true,
+  "copyright": "Copyright © 2026 Michael Shields",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "prettier": "3.10.1"
+  }
+}

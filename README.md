@@ -65,7 +65,7 @@ After investigating a release hold, an operator can publish the exact release ke
 
 ## Development
 
-Use the Go version in `go.mod`. The test suite starts a disposable local Mosquitto broker and needs `mosquitto` and `mosquitto_pub` on PATH. Formatting and lint checks also use Prettier, GitHub CLI and its actions-lock extension (see the pinned versions in CI).
+Use the Go version in `go.mod`. The test suite starts a disposable local Mosquitto broker and needs `mosquitto` and `mosquitto_pub` on PATH. Install npm and GitHub CLI with the actions-lock extension. `make install` installs Prettier from the lockfile in `tools/format`.
 
 ```sh
 make install

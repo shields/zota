@@ -13,5 +13,6 @@
 # limitations under the License.
 
 coverage.out
+/tools/format/node_modules/
 /dist/
 /zota

@@ -13,8 +13,11 @@
 # limitations under the License.
 
 .PHONY: test-image image build test lint fmt install run actions-lock actions-lock-install actions-lock-verify-local actions-lock-verify
-install:
+install: install-formatter
 	go tool lefthook install
+.PHONY: install-formatter
+install-formatter:
+	npm ci --prefix tools/format --include=dev --ignore-scripts
 build:
 	go build ./...
 test:
@@ -22,11 +25,11 @@ test:
 	@LC_ALL=C awk 'NR>1{t+=$$2;if($$3>0)c+=$$2} END{printf "Coverage: %.1f%%\n",(t?100*c/t:0); if(c!=t)exit 1}' coverage.out
 lint:
 	gh actions-lock --verify-local
-	prettier --check '*.md' '**/*.yml' '**/*.yaml' --no-error-on-unmatched-pattern
+	tools/format/node_modules/.bin/prettier --check '*.md' '**/*.yml' '**/*.yaml' --no-error-on-unmatched-pattern
 	go tool -modfile=tools/go.mod golangci-lint run
 fmt:
 	go tool gofumpt -w .
-	prettier --write '*.md' '**/*.yml' '**/*.yaml' --no-error-on-unmatched-pattern
+	tools/format/node_modules/.bin/prettier --write '*.md' '**/*.yml' '**/*.yaml' --no-error-on-unmatched-pattern
 test-image: image
 	sh scripts/test-image.sh
 image:

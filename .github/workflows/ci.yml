@@ -38,7 +38,7 @@ jobs:
       - run: make actions-lock-install
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: npm install --global --ignore-scripts prettier@3.10.1
+      - run: make install-formatter
       - run: make lint test build test-image
   actions-lock:
     name: actions-lock
