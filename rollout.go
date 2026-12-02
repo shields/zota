@@ -479,7 +479,7 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		row := DeviceRow{
 			Name: d.Name, Model: d.Model, Version: firmware, Decision: reason,
 			QuietSince: quietSince, Next: nextText, QuietCause: d.QuietCause, Reasons: reasons, Online: d.Online,
-			PowerSource: d.PowerSource,
+			PowerSource: d.PowerSource, UpdateAvailable: d.Available && d.Target > d.Installed,
 		}
 		if d.Actuator {
 			row.Output = cmp.Or(d.Output, "Unknown")

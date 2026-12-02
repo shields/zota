@@ -35,7 +35,7 @@ var page = template.Must(template.ParseFS(assets, "status.html"))
 type DeviceRow struct {
 	Name, Model, Version, Decision, QuietSince, Next string
 	QuietCause, PowerSource, Output, Restore, Load   string
-	Online                                           bool
+	Online, UpdateAvailable                          bool
 	Reasons                                          []string
 }
 
