@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -45,14 +46,16 @@ type Attempt struct {
 	Started, Since, ReadAt                         time.Time
 	Owned                                          bool
 	Uncertain                                      bool
+	ReadState, ReadRestore                         bool
 }
 
 // Journal is the single retained checkpoint for the active writer.
 type Journal struct {
-	Active    *Attempt
-	Releases  map[string]*Release
-	Cooldowns map[string]time.Time
-	LastProbe time.Time
+	Active            *Attempt
+	Releases          map[string]*Release
+	Cooldowns         map[string]time.Time
+	LastProbe         time.Time
+	LastProbedAddress string
 }
 
 // NewJournal initializes a checkpoint for a new installation.
@@ -174,6 +177,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 			}
 			if d.Actuator && d.Online && now.Sub(a.ReadAt) >= time.Minute {
 				a.ReadAt = now
+				a.ReadState, a.ReadRestore = false, false
 				return read(d)
 			}
 		case sent, updating:
@@ -187,11 +191,15 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 	d := j.candidate(m, now)
 	if d == nil {
 		if !meshBusy(m) && now.Sub(j.LastProbe) >= 24*time.Hour {
-			for _, addr := range slices.Sorted(maps.Keys(m.Devices)) {
+			addresses := slices.Sorted(maps.Keys(m.Devices))
+			start := sort.Search(len(addresses), func(i int) bool { return addresses[i] > j.LastProbedAddress })
+			for i := range addresses {
+				addr := addresses[(start+i)%len(addresses)]
 				p := m.Devices[addr]
 				if p.Supported && p.Online && strings.HasPrefix(p.PowerSource, "Mains") && p.Reported &&
 					p.Phase == "" && now.Sub(p.QuietSince) >= time.Hour {
 					j.LastProbe = now
+					j.LastProbedAddress = addr
 					return command(&Attempt{Address: addr, Transaction: tx}, "check")
 				}
 			}
@@ -245,6 +253,12 @@ type ReportEvent struct {
 	Retained bool
 }
 
+func (a *Attempt) readback(d *Observation, fields map[string]any) bool {
+	a.ReadState = a.ReadState || fields[stateField] != nil
+	a.ReadRestore = a.ReadRestore || fields[d.RestoreProperty] != nil
+	return a.ReadState && a.ReadRestore
+}
+
 // Report advances recovery from device-originated evidence or retained bridge state.
 func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event ReportEvent, now time.Time) *Request {
 	fields, retained := event.Fields, event.Retained
@@ -262,7 +276,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 	}
 	if a.Stage == checking {
 		if retained || d.LastSeen.After(now) || !d.LastSeen.After(a.Started) ||
-			fields[d.RestoreProperty] == nil || fields[stateField] == nil {
+			!a.readback(d, fields) {
 			return nil
 		}
 		if d.Reason(now, j.release(a.Release), j.Cooldowns[d.Address]) != "" || meshBusy(m) || d.Key() != a.Release {
@@ -300,7 +314,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		return nil
 	}
 	if d.Actuator {
-		if fields[stateField] == nil || fields[d.RestoreProperty] == nil || a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) {
+		if a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) || !a.readback(d, fields) {
 			return nil
 		}
 		if d.Restore != previous {
@@ -402,7 +416,11 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 			reason = scheduled
 		default:
 		}
-		s.Devices = append(s.Devices, DeviceRow{d.Name, d.Model, firmware, reason, nextText})
+		quietSince := ""
+		if d.Reported {
+			quietSince = d.QuietSince.UTC().Format(time.RFC3339)
+		}
+		s.Devices = append(s.Devices, DeviceRow{d.Name, d.Model, firmware, reason, quietSince, nextText})
 	}
 	return s
 }

@@ -81,7 +81,11 @@ func TestRollout(t *testing.T) {
 	tick()
 	now = now.Add(time.Second)
 	d.LastSeen = now
-	if j.Report(&m, d, *d, verify, now).Topic != otaPath+"update" {
+	if req := j.Report(&m, d, *d, ReportEvent{Fields: map[string]any{stateField: "OFF"}}, now); req != nil {
+		t.Fatal("missing restore readback")
+	}
+	restoreReport := ReportEvent{Fields: map[string]any{d.RestoreProperty: previous}}
+	if j.Report(&m, d, *d, restoreReport, now).Topic != otaPath+"update" {
 		t.Fatal(j)
 	}
 	j.UserCommand(&m, "irrelevant", nil)
@@ -153,6 +157,13 @@ func TestRollout(t *testing.T) {
 	d.Phase = ""
 	if tick().Topic != otaPath+"check" || tick() != nil {
 		t.Fatal("daily discovery")
+	}
+	other := *d
+	other.Address = "c"
+	m.Devices["c"] = &other
+	now = now.Add(24 * time.Hour)
+	if got := tick(); got == nil || got.Body["id"] != "c" {
+		t.Fatal("discovery did not rotate", got)
 	}
 }
 

@@ -17,6 +17,7 @@ package zota
 import (
 	"encoding/json/v2"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -97,6 +98,9 @@ func (m *Mesh) rebuild(now time.Time) {
 			Supported: e.Definition.OTA && !e.Disabled, PowerSource: e.Power, QuietSince: now, fields: map[string]any{},
 		}
 		for _, x := range e.Definition.Exposes {
+			if x.Property == stateField || strings.HasPrefix(x.Property, "state_") {
+				o.Actuator = true
+			}
 			switch x.Type {
 			case "switch":
 				o.MeteredSwitch = true
@@ -294,9 +298,10 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		if progress, valid := update["progress"].(float64); valid && d.Phase == updating {
 			d.Progress = strconv.FormatFloat(progress, 'f', 1, 64) + "%"
 		}
-		d.Available = d.Phase == "available"
-		d.Installed = version(update["installed_version"])
-		d.Target = version(update["latest_version"])
+		var installed, target bool
+		d.Installed, installed = version(update["installed_version"])
+		d.Target, target = version(update["latest_version"])
+		d.Available = installed && target && d.Phase == available
 	}
 	return nil
 }
@@ -308,10 +313,10 @@ func stringValue(v any) string {
 	return ""
 }
 
-func version(value any) uint32 {
+func version(value any) (uint32, bool) {
 	v, ok := value.(float64)
-	if !ok || v < 0 || v > 4294967295 {
-		return 0
+	if !ok || v < 0 || v > math.MaxUint32 || v != math.Trunc(v) {
+		return 0, false
 	}
-	return uint32(v)
+	return uint32(v), true
 }

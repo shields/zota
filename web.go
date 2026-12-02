@@ -29,7 +29,7 @@ var assets embed.FS
 var page = template.Must(template.ParseFS(assets, "status.html"))
 
 // DeviceRow describes the current decision for a device.
-type DeviceRow struct{ Name, Model, Version, Decision, Next string }
+type DeviceRow struct{ Name, Model, Version, Decision, QuietSince, Next string }
 
 // Status is an immutable snapshot for HTTP readers.
 type Status struct {

@@ -23,6 +23,7 @@ import (
 const catalog = `[{"type":"Coordinator"},{"friendly_name":"exhibit/prism","ieee_address":"a","power_source":"Mains",
 "definition":{"vendor":"Example","model":"P1","supports_ota":true,"exposes":[{"type":"switch"},
 {"type":"enum","property":"power_on_behavior"}]}},{"friendly_name":"wand","ieee_address":"b","power_source":"Battery",
+"definition":{"exposes":[{"property":"state_left"}]},
 "endpoints":{"1":{"bindings":[{"target":{"id":9}},{"target":{"ieee_address":"a"}}]}}}]`
 
 const (
@@ -86,6 +87,12 @@ func TestMesh(t *testing.T) {
 			t.Fatal(payload)
 		}
 	}
+	for _, invalid := range []string{"null", "-1", "0.5"} {
+		send(name, `{"update":{"state":"available","installed_version":`+invalid+`,"latest_version":2}}`, false)
+		if d.Available {
+			t.Fatal("upgrade with unknown installed version")
+		}
+	}
 	send(name, `{"update":{"state":"updating","progress":22.37}}`, false)
 	if d.Progress != "22.4%" {
 		t.Fatal(d.Progress)
@@ -94,7 +101,7 @@ func TestMesh(t *testing.T) {
 	if d.Available || d.Reported {
 		t.Fatal(d)
 	}
-	if version(-1) != 0 || stringValue(nil) != "" {
+	if _, valid := version(-1); valid || stringValue(nil) != "" {
 		t.Fatal("invalid values")
 	}
 }
