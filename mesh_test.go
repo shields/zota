@@ -86,6 +86,10 @@ func TestMesh(t *testing.T) {
 			t.Fatal(payload)
 		}
 	}
+	send(name, `{"update":{"state":"updating","progress":22.37}}`, false)
+	if d.Progress != "22.4%" {
+		t.Fatal(d.Progress)
+	}
 	send(name, "", true)
 	if d.Available || d.Reported {
 		t.Fatal(d)

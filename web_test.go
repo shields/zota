@@ -63,7 +63,15 @@ func TestWeb(t *testing.T) {
 	if !strings.Contains(rw.Body.String(), "data: ") {
 		t.Fatal(rw.Body)
 	}
+	w.Set(Status{Attempt: "fixture", Holds: []string{"held"}, Devices: []DeviceRow{{Decision: "eligible"}}})
+	metrics := check("/metrics", 200).Body.String()
+	for _, metric := range []string{"zota_eligible_devices 1", "zota_active_attempt 1", "zota_held_releases 1"} {
+		if !strings.Contains(metrics, metric) {
+			t.Fatal(metrics)
+		}
+	}
 	broken := brokenWriter{httptest.NewRecorder()}
+	h.ServeHTTP(broken, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	h.ServeHTTP(broken, req)
 	h.ServeHTTP(broken, httptest.NewRequest(http.MethodGet, "/", nil))
 	w.stream(rw, req, template.New("invalid"))

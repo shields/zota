@@ -67,6 +67,7 @@ type Observation struct {
 
 	Phase, RestoreProperty string
 	LastSeen               time.Time
+	Progress               string
 	Reported               bool
 	lastReport             map[string]any
 	fields                 map[string]any
@@ -279,6 +280,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	if v == previous || (d.RestoreProperty == "stateAfterPowerRestored" && v == float64(255)) {
 		d.Restore = previous
 	}
+	d.LastSeen = time.Time{}
 	if seen, ok := fields["last_seen"].(string); ok {
 		parsed, err := time.Parse(time.RFC3339Nano, seen)
 		if err != nil {
@@ -288,6 +290,10 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	}
 	if update, ok := fields["update"].(map[string]any); ok {
 		d.Phase = stringValue(update[stateField])
+		d.Progress = ""
+		if progress, valid := update["progress"].(float64); valid && d.Phase == updating {
+			d.Progress = strconv.FormatFloat(progress, 'f', 1, 64) + "%"
+		}
 		d.Available = d.Phase == "available"
 		d.Installed = version(update["installed_version"])
 		d.Target = version(update["latest_version"])

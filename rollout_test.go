@@ -47,7 +47,7 @@ func TestRollout(t *testing.T) {
 	sensor.Model = "W"
 	m.Devices["b"] = &sensor
 	sensor.Reported = false
-	if tick() != nil {
+	if tick() != nil || !strings.Contains(status().Decision, "device reports") {
 		t.Fatal("incomplete snapshot")
 	}
 	sensor.Reported = true
@@ -68,6 +68,11 @@ func TestRollout(t *testing.T) {
 	}
 	d.LastSeen = now.Add(time.Second)
 	now = d.LastSeen
+	d.LastSeen = now.Add(time.Minute)
+	if j.Report(&m, d, *d, verify, now) != nil || j.Active == nil {
+		t.Fatal("future-dated readback accepted")
+	}
+	d.LastSeen = now
 	d.Restore = "on"
 	if j.Report(&m, d, *d, verify, now) != nil || j.Active != nil {
 		t.Fatal("restore mismatch")
@@ -117,7 +122,12 @@ func TestRollout(t *testing.T) {
 		t.Fatal("battery should use rollout gap")
 	}
 	j.Response("schedule", "ok", "id", now)
+	d.Phase = updating
 	sensor.Phase = scheduled
+	if table := status(); table.Devices[0].Decision != "updating" || table.Devices[1].Decision != scheduled {
+		t.Fatal(table)
+	}
+	d.Phase = "idle"
 	if tick() != nil {
 		t.Fatal("schedule canceled early")
 	}

@@ -18,11 +18,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
+	idle       = "idle"
 	stateField = "state"
 	opSchedule = "schedule"
 	battery    = "Battery"
@@ -151,7 +153,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 			if !d.Reported || now.Sub(a.Since) < 48*time.Hour {
 				return nil
 			}
-			if d.Phase == "idle" && d.Installed != a.Target {
+			if d.Phase == idle && d.Installed != a.Target {
 				j.cooldown(now)
 				return nil
 			}
@@ -259,7 +261,8 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		return nil
 	}
 	if a.Stage == checking {
-		if retained || !d.LastSeen.After(a.Started) || fields[d.RestoreProperty] == nil || fields[stateField] == nil {
+		if retained || d.LastSeen.After(now) || !d.LastSeen.After(a.Started) ||
+			fields[d.RestoreProperty] == nil || fields[stateField] == nil {
 			return nil
 		}
 		if d.Reason(now, j.release(a.Release), j.Cooldowns[d.Address]) != "" || meshBusy(m) || d.Key() != a.Release {
@@ -275,7 +278,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 	}
 	if a.Stage != recovering {
 		switch {
-		case d.Installed == a.Target && d.Phase == "idle":
+		case d.Installed == a.Target && d.Phase == idle:
 			a.Stage = recovering
 			a.Since = now
 		case d.Phase == updating:
@@ -292,7 +295,8 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		}
 		return nil
 	}
-	if retained || !d.Online || d.Installed != a.Target || !d.LastSeen.After(a.Since) || (d.Actuator && a.Uncertain) {
+	if retained || !d.Online || d.Phase != idle || d.Installed != a.Target || d.LastSeen.After(now) ||
+		!d.LastSeen.After(a.Since) || (d.Actuator && a.Uncertain) {
 		return nil
 	}
 	if d.Actuator {
@@ -349,12 +353,18 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 	s.Decision = "Waiting for an eligible device"
 	if !s.Ready {
 		s.Decision = "Waiting for Zigbee2MQTT"
+	} else if meshBusy(m) {
+		s.Decision = "Waiting for device reports or an existing OTA operation"
 	}
 	if d := j.candidate(m, now); d != nil {
 		s.Decision = "Next device: " + d.Name
 	}
 	if a := j.Active; a != nil {
-		s.Attempt = a.Address + " · " + a.Stage
+		name := a.Address
+		if device := m.Devices[a.Address]; device != nil {
+			name = device.Name
+		}
+		s.Attempt = name + " · " + a.Stage + " · since " + a.Since.UTC().Format(time.RFC3339)
 		s.Decision = "Monitoring firmware operation"
 	}
 	for _, key := range slices.Sorted(maps.Keys(j.Releases)) {
@@ -378,8 +388,21 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		if next.After(now) {
 			nextText = next.UTC().Format(time.RFC3339)
 		}
-		s.Devices = append(s.Devices,
-			DeviceRow{d.Name, d.Model, fmt.Sprintf("%d → %d", d.Installed, d.Target), reason, nextText})
+		firmware := "—"
+		if d.Phase != "" {
+			firmware = strconv.FormatUint(uint64(d.Installed), 10)
+			if d.Target > d.Installed {
+				firmware = fmt.Sprintf("%d → %d", d.Installed, d.Target)
+			}
+		}
+		switch d.Phase {
+		case updating:
+			reason = strings.TrimSpace("updating " + d.Progress)
+		case scheduled:
+			reason = scheduled
+		default:
+		}
+		s.Devices = append(s.Devices, DeviceRow{d.Name, d.Model, firmware, reason, nextText})
 	}
 	return s
 }

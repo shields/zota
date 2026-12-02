@@ -16,6 +16,7 @@ package zota
 
 import (
 	"embed"
+	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
@@ -83,8 +84,30 @@ func (w *Web) Handler() http.Handler {
 			rw.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
+	mux.HandleFunc("GET /metrics", w.metrics)
 	mux.HandleFunc("GET /events", w.events)
 	return mux
+}
+
+func (w *Web) metrics(rw http.ResponseWriter, _ *http.Request) {
+	s, _ := w.snapshot()
+	eligible := 0
+	for _, d := range s.Devices {
+		if d.Decision == "eligible" {
+			eligible++
+		}
+	}
+	active := 0
+	if s.Attempt != "" {
+		active = 1
+	}
+	rw.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, err := fmt.Fprintf(rw, "# TYPE zota_held_releases gauge\\nzota_held_releases %d\\n"+
+		"# TYPE zota_active_attempt gauge\\nzota_active_attempt %d\\n"+
+		"# TYPE zota_eligible_devices gauge\\nzota_eligible_devices %d\\n", len(s.Holds), active, eligible)
+	if err != nil {
+		return
+	}
 }
 
 func (w *Web) events(rw http.ResponseWriter, r *http.Request) { w.stream(rw, r, page) }
