@@ -20,6 +20,43 @@ import (
 	"time"
 )
 
+func TestCandidateTies(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1800000000, 0)
+	j := NewJournal()
+	m := Mesh{Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{}}
+	for _, addr := range []string{"a", "b"} {
+		m.Devices[addr] = &Observation{
+			Name: addr, Address: addr, Vendor: "Example", Model: "P", Target: 2, Installed: 1,
+			Supported: true, Online: true, Available: true, PowerSource: battery,
+			QuietSince: now.Add(-2 * time.Hour), Reported: true,
+		}
+	}
+	a, b := m.Devices["a"], m.Devices["b"]
+	b.QuietSince = b.QuietSince.Add(time.Second)
+	selected := map[string]bool{}
+	for range 32 {
+		first := j.candidate(&m, now)
+		a.Name, b.Name = b.Name, a.Name
+		if j.candidate(&m, now.Add(time.Second)) != first {
+			t.Fatal("rename changed selection")
+		}
+		selected[first.Address] = true
+		now = now.Add(15 * time.Minute)
+	}
+	if len(selected) != 2 {
+		t.Fatal("startup order fixed the winner")
+	}
+	a.lastUse = now.Add(-2 * time.Hour)
+	if j.candidate(&m, now) != b {
+		t.Fatal("use ignored")
+	}
+	b.lastUse = now.Add(-time.Hour)
+	if j.candidate(&m, now) != a {
+		t.Fatal("older use lost priority")
+	}
+}
+
 func TestRollout(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1750000000, 0)

@@ -79,8 +79,17 @@ func TestMesh(t *testing.T) {
 	send(name, `{"linkquality":90}`, false)
 	send("unknown", "", false)
 	send("a", "", false)
-	if d.QuietSince.Equal(now) {
+	if !m.Devices["b"].lastUse.Equal(now.Add(-time.Minute)) || d.QuietSince.Equal(now) {
 		t.Fatal("telemetry reset timer")
+	}
+	send(name, `{"state":"ON"}`, false)
+	if !d.lastUse.Equal(now) {
+		t.Fatal("output change was not use")
+	}
+	now = now.Add(time.Minute)
+	send(name, `{"power":12}`, false)
+	if !d.lastUse.Equal(now) {
+		t.Fatal("load change was not use")
 	}
 	for _, payload := range []string{"bad", `{"last_seen":"bad"}`} {
 		if _, err := m.Receive(name, []byte(payload), false, now); err == nil {

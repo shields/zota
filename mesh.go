@@ -70,6 +70,7 @@ type Observation struct {
 	LastSeen               time.Time
 	Progress               string
 	Reported               bool
+	lastUse                time.Time
 	lastReport             map[string]any
 	fields                 map[string]any
 }
@@ -188,6 +189,7 @@ func (m *Mesh) Receive(topic string, payload []byte, retained bool, now time.Tim
 func (m *Mesh) touch(addresses []string, now time.Time) {
 	for _, addr := range addresses {
 		if d := m.Devices[addr]; d != nil {
+			d.lastUse = now
 			d.QuietSince = now
 		}
 	}
@@ -256,17 +258,24 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		"fan_mode", "contact", "occupancy", "presence", "vibration", "water_leak",
 	} {
 		if value, ok := fields[key]; ok && !reflect.DeepEqual(value, d.fields[key]) {
+			if _, known := d.fields[key]; known && !retained {
+				d.lastUse = now
+			}
 			d.QuietSince = now
 		}
 	}
 	if v, ok := fields["power"]; ok && d.MeteredSwitch {
 		zero := v == float64(0)
 		if zero != d.ZeroLoad {
+			if _, known := d.fields["power"]; known && !retained {
+				d.lastUse = now
+			}
 			d.QuietSince = now
 		}
 		d.ZeroLoad = zero
 	}
 	if v, ok := fields["action"].(string); ok && v != "" && !retained {
+		d.lastUse = now
 		d.QuietSince = now
 		m.touch(m.bound[d.Address], now)
 	}

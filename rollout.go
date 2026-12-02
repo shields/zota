@@ -15,6 +15,8 @@
 package zota
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"slices"
@@ -90,13 +92,17 @@ func (j *Journal) candidate(m *Mesh, now time.Time) *Observation {
 		return nil
 	}
 	var best *Observation
-	for _, addr := range slices.Sorted(maps.Keys(m.Devices)) {
-		d := m.Devices[addr]
-		if d.Reason(now, j.release(d.Key()), j.Cooldowns[addr]) != "" {
+	var bestRank [sha256.Size]byte
+	window := strconv.FormatInt(now.Unix()/900, 10) + ":"
+	for _, d := range m.Devices {
+		if d.Reason(now, j.release(d.Key()), j.Cooldowns[d.Address]) != "" {
 			continue
 		}
+		rank := sha256.Sum256([]byte(window + d.Address))
 		if best == nil || best.PowerSource == battery && d.PowerSource != battery ||
-			(best.PowerSource == battery) == (d.PowerSource == battery) && d.QuietSince.Before(best.QuietSince) {
+			(best.PowerSource == battery) == (d.PowerSource == battery) && (d.lastUse.Before(best.lastUse) ||
+				d.lastUse.Equal(best.lastUse) && bytes.Compare(rank[:], bestRank[:]) < 0) {
+			bestRank = rank
 			best = d
 		}
 	}
