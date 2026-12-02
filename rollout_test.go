@@ -118,9 +118,20 @@ func TestRollout(t *testing.T) {
 	}
 	j.Response("schedule", "ok", "id", now)
 	sensor.Phase = scheduled
+	if tick() != nil {
+		t.Fatal("schedule canceled early")
+	}
 	now = now.Add(48 * time.Hour)
 	if tick().Topic != otaPath+"unschedule" {
 		t.Fatal(j)
+	}
+	j.Response("unschedule", "error", "id", now)
+	if tick() != nil {
+		t.Fatal("unschedule flood")
+	}
+	now = now.Add(time.Hour)
+	if tick().Topic != otaPath+"unschedule" {
+		t.Fatal("lost cancellation")
 	}
 	j.Response("unschedule", "ok", "id", now)
 	sensor.Phase = available
@@ -144,7 +155,9 @@ func TestRecoveryFailures(t *testing.T) {
 		Actuator: true, Online: true, Available: true,
 	}
 	m := Mesh{Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"x": d}}
-	report := ReportEvent{Fields: map[string]any{"state": "OFF"}}
+	d.RestoreProperty = "power_on_behavior"
+	d.Restore = previous
+	report := ReportEvent{Fields: map[string]any{"state": "OFF", d.RestoreProperty: previous}}
 	j.UserCommand(&m, "x/set", nil)
 	j.Response("schedule", "ok", "unknown", now)
 	stale := func(stage string) {
@@ -170,6 +183,13 @@ func TestRecoveryFailures(t *testing.T) {
 	j.Response("schedule", "error", "", now)
 	if j.Active != nil {
 		t.Fatal(j)
+	}
+	stale(scheduled)
+	d.Phase = "idle"
+	d.Reported = true
+	tick()
+	if j.Active != nil {
+		t.Fatal("expired schedule")
 	}
 	stale(sent)
 	j.Active.Address = "removed"
@@ -208,6 +228,15 @@ func TestRecoveryFailures(t *testing.T) {
 	j.Active.Expected = "OFF"
 	j.Report(&m, d, before, report, d.LastSeen)
 	if !strings.Contains(j.Releases["firmware"].Hold, "observed ON") {
+		t.Fatal(j)
+	}
+	stale(recovering)
+	j.Active.Target = 8
+	j.Active.Since = now.Add(-time.Minute)
+	j.Active.ReadAt = now
+	d.Restore = "on"
+	j.Report(&m, d, before, report, d.LastSeen)
+	if !strings.Contains(j.Releases["firmware"].Hold, "restore") {
 		t.Fatal(j)
 	}
 	if len(j.Snapshot(&m, "apply", now).Holds) != 1 {

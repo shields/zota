@@ -92,6 +92,7 @@ func (m *Mesh) rebuild(now time.Time) {
 		}
 		o := &Observation{
 			Name: e.Name, Address: e.Address, Vendor: e.Definition.Vendor, Model: e.Definition.Model,
+			Actuator:  strings.HasPrefix(e.Power, "Mains"),
 			Supported: e.Definition.OTA && !e.Disabled, PowerSource: e.Power, QuietSince: now, fields: map[string]any{},
 		}
 		for _, x := range e.Definition.Exposes {
@@ -233,6 +234,11 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	}
 	if len(fields) == 0 {
 		d.Reported = false
+		d.ZeroLoad = false
+		d.LastSeen = time.Time{}
+		d.Phase = ""
+		d.Installed = 0
+		d.Target = 0
 		d.Available = false
 		d.QuietSince = now
 		d.fields = map[string]any{}

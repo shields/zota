@@ -72,9 +72,9 @@ func encode(v any) []byte {
 // Start subscribes before issuing a synchronization marker on the same broker connection.
 func Start(ctx context.Context, b Broker, w *Web, mode, token string) (*Service, error) {
 	s := &Service{Apply: mode == applyMode, Token: token, broker: b, web: w, Journal: NewJournal()}
-	topics := []string{root + "bridge/state", root + "bridge/devices", root + "bridge/groups"}
+	topics := []string{root + "bridge/state", root + "bridge/devices", root + "bridge/groups", stateTopic}
 	if s.Apply {
-		topics = append(topics, stateTopic, syncTopic, resumeTopic)
+		topics = append(topics, syncTopic, resumeTopic)
 		for _, op := range []string{"update", opSchedule, "unschedule"} {
 			topics = append(topics, root+responses+op)
 		}
@@ -109,7 +109,7 @@ func (s *Service) save(ctx context.Context, prior []byte, req *Request) error {
 func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 	switch p.Topic {
 	case stateTopic:
-		if s.Apply && !s.Synced && p.Retained {
+		if !s.Apply || (!s.Synced && p.Retained) {
 			var j Journal
 			if err := json.Unmarshal(p.Data, &j); err != nil {
 				return err
@@ -126,7 +126,7 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 				if a.Address == "" || a.Release == "" {
 					return errCheckpoint
 				}
-				a.Uncertain = true
+				a.Uncertain = a.Uncertain || s.Apply
 			}
 			s.Journal = j
 		}

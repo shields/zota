@@ -142,6 +142,10 @@ func TestService(t *testing.T) {
 		t.Fatal(err)
 	}
 	n = len(b.sent)
+	send(stateTopic, string(checkpoint.Data), true)
+	if s.Journal.Active.Stage != sent {
+		t.Fatal("observer lost active attempt")
+	}
 	send(root+"bridge/state", `{"state":"online"}`, true)
 	if err := s.Step(ctx, now); err != nil || len(b.sent) != n {
 		t.Fatal("observer wrote")

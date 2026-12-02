@@ -30,7 +30,13 @@ func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("closed") 
 func TestWeb(t *testing.T) {
 	t.Parallel()
 	w := new(Web)
+	_, initial := w.snapshot()
 	w.Set(Status{Mode: "Observe"})
+	select {
+	case <-initial:
+	default:
+		t.Fatal("initial snapshot did not wake")
+	}
 	h := w.Handler()
 	check := func(path string, want int) *httptest.ResponseRecorder {
 		t.Helper()

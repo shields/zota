@@ -59,6 +59,9 @@ func (w *Web) Set(s Status) {
 func (w *Web) snapshot() (Status, <-chan struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.changed == nil {
+		w.changed = make(chan struct{})
+	}
 	return w.status, w.changed
 }
 

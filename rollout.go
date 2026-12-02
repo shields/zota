@@ -137,6 +137,9 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 	if a := j.Active; a != nil {
 		d := m.Devices[a.Address]
 		if d == nil {
+			if now.Sub(a.Since) >= 48*time.Hour {
+				j.outcome(a, now, "device removed from inventory")
+			}
 			return nil
 		}
 		switch a.Stage {
@@ -144,8 +147,16 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 			if now.Sub(a.Since) > time.Minute {
 				j.cooldown(now)
 			}
-		case scheduled:
-			if a.Owned && d.Phase == scheduled && now.Sub(a.Since) >= 48*time.Hour {
+		case scheduled, canceling:
+			if !d.Reported || now.Sub(a.Since) < 48*time.Hour {
+				return nil
+			}
+			if d.Phase == "idle" && d.Installed != a.Target {
+				j.cooldown(now)
+				return nil
+			}
+			if a.Owned && (d.Phase == scheduled || d.Phase == available) && now.Sub(a.ReadAt) >= time.Hour {
+				a.ReadAt = now
 				a.Stage = canceling
 				a.Transaction = tx
 				return command(a, "unschedule")
@@ -163,7 +174,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 				a.ReadAt = now
 				return read(d)
 			}
-		case sent, updating, canceling:
+		case sent, updating:
 			if now.Sub(a.Since) >= 48*time.Hour && d.Phase != scheduled && d.Phase != updating {
 				j.outcome(a, now, "unconfirmed operation")
 			}
@@ -281,11 +292,15 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		}
 		return nil
 	}
-	if retained || !d.Online || d.Installed != a.Target || !d.LastSeen.After(a.Since) || a.Uncertain {
+	if retained || !d.Online || d.Installed != a.Target || !d.LastSeen.After(a.Since) || (d.Actuator && a.Uncertain) {
 		return nil
 	}
 	if d.Actuator {
-		if fields[stateField] == nil || a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) {
+		if fields[stateField] == nil || fields[d.RestoreProperty] == nil || a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) {
+			return nil
+		}
+		if d.Restore != previous {
+			j.outcome(a, now, "restore previous no longer confirmed")
 			return nil
 		}
 		if d.Output != a.Expected {
@@ -303,7 +318,7 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any) {
 	if a == nil {
 		return
 	}
-	target, attr, ok := strings.Cut(topic+"/", "/set/")
+	target, _, ok := strings.Cut(topic+"/", "/set/")
 	if !ok {
 		return
 	}
@@ -323,7 +338,7 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any) {
 	if state == "ON" || state == "OFF" {
 		a.Expected = state
 		a.Uncertain = false
-	} else if state != "" || attr == "brightness/" || fields["brightness"] != nil {
+	} else {
 		a.Uncertain = true
 	}
 }
