@@ -66,7 +66,7 @@ func TestWeb(t *testing.T) {
 	w.Set(Status{Attempt: "fixture", Holds: []string{"held"}, Devices: []DeviceRow{{Decision: "eligible"}}})
 	metrics := check("/metrics", 200).Body.String()
 	for _, metric := range []string{"zota_eligible_devices 1", "zota_active_attempt 1", "zota_held_releases 1"} {
-		if !strings.Contains(metrics, metric) {
+		if !strings.Contains(metrics, "\n"+metric+"\n") {
 			t.Fatal(metrics)
 		}
 	}

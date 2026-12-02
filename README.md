@@ -16,4 +16,63 @@ limitations under the License.
 
 # Zota
 
-Zota coordinates Zigbee2MQTT firmware upgrades over MQTT.
+Zota coordinates firmware updates for Zigbee2MQTT. Run it in observe mode to see which device it would choose and why. Its read-only HTTP page shows the current decision, each device’s firmware and eligibility, transfer progress, cooldown deadlines, and held releases. The page updates as reports arrive.
+
+## Run locally
+
+With a broker on localhost and the default Zigbee2MQTT base topic, run:
+
+```sh
+HTTP_ADDR=127.0.0.1:8080 make run
+```
+
+Open <http://localhost:8080/>. The listener serves device names and firmware details to anyone who can reach it. Bind it to loopback for local use or restrict access at the network boundary.
+
+| Environment variable             | Default                 | Purpose                                                                                   |
+| -------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------- |
+| `MQTT_URL`                       | `mqtt://localhost:1883` | MQTT 5 broker. Use `tls://` for TLS with system trust roots.                              |
+| `MQTT_USERNAME`, `MQTT_PASSWORD` | empty                   | Broker credentials supplied by the runtime.                                               |
+| `ZOTA_MODE`                      | `observe`               | `observe` only subscribes. `apply` can request firmware operations and persist decisions. |
+| `HTTP_ADDR`                      | `:8080`                 | HTTP listen address.                                                                      |
+
+Enable Zigbee2MQTT availability and ISO 8601 `last_seen` reporting. Use synchronized clocks. The controller discovers devices, groups and bindings from retained inventory under `zigbee2mqtt`. Quiet observation starts again after a reconnect or inventory change. Shared firmware state is scoped to one bridge per broker topic namespace.
+
+## How devices qualify
+
+- Zota waits for one hour with no observed use. Device and group commands, bound remote actions, output changes, and occupancy and contact transitions count as activity. Routine link-quality or temperature reports preserve the timer. Any hour can qualify.
+- A candidate must be online, advertise OTA support and report a target version newer than its installed version. Mains devices and recognized battery actuators need confirmed restore-previous behavior and an off output. An on switch can also qualify when it reports zero watts. Change restore behavior through Zigbee2MQTT when appropriate for the load.
+- Zota prioritizes mains devices, then the device that has been quiet longest. Mains updates start after a fresh report following a state and restore-setting read. A battery device reporting low battery waits. An eligible battery device gets a schedule for its next device-initiated check. After 48 hours Zota attempts to remove its own unstarted schedule, then waits seven days before retrying.
+- An active transfer or schedule occupies the mesh. An unrelated release can proceed during another release’s observation delay. For each vendor, model and target version, the delay after the first verified recovery is 24 hours. Successive distinct devices reduce it to 12 hours, 6 hours, 3 hours, 90 minutes, then 1 hour.
+- Recovery requires a fresh device report after installation of the target firmware. For actuators Zota reads the output and restore setting again. An explicit on/off command updates the expected output. An ambiguous command or a gap in observation prevents credit while the intended output is unknown. A mismatch or expired recovery deadline holds the release. Zigbee2MQTT can include cached attributes in reports, and an output that changes briefly between reports can go undetected.
+
+## State and operation
+
+Run one apply instance with broker persistence enabled. Zota records its attempt, release history, holds and device cooldowns in the QoS 1 retained message `zota/state`. It waits for the broker's checkpoint acknowledgement before sending a non-retained OTA request. On reconnect it restores the checkpoint and resubscribes to inventory, device reports and commands. A lost acknowledgement can leave an uncertain attempt visible until its deadline. Include the broker’s retained database in backups.
+
+Observe mode needs read access to `zota/state`, the bridge state, devices and groups, and the discovered device and group topic trees (including commands and availability). Apply mode also needs:
+
+| Operation      | MQTT topics                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| Read and write | `zota/state`, `zota/sync`                                                                                 |
+| Read           | `zota/resume` and `zigbee2mqtt/bridge/response/device/ota_update/{update,schedule,unschedule}`            |
+| Write          | `zigbee2mqtt/+/get` and `zigbee2mqtt/bridge/request/device/ota_update/{check,update,schedule,unschedule}` |
+
+Each brace-delimited operation above represents a separate topic in a broker ACL. The controller addresses reads by IEEE address. Its account needs no device `/set` permission. Verify read access to the checkpoint and device traffic when commissioning the broker. Some brokers silently filter subscriptions.
+
+After investigating a release hold, an operator can publish the exact release key shown on the status page as a plain, non-retained payload to `zota/resume`. Give this permission to a separate operator account. Resuming clears the release’s history so pacing starts with a new first recovery.
+
+`GET /healthz` checks the HTTP process. `GET /readyz` returns 200 once bridge inventory and group metadata are available and checkpoint synchronization is complete in apply mode. `GET /metrics` exposes gauges for held releases, active attempts and eligible devices. `GET /events` streams updates for the status page.
+
+## Development
+
+Use the Go version in `go.mod`. The test suite starts a disposable local Mosquitto broker and needs `mosquitto` and `mosquitto_pub` on PATH. Formatting and lint checks also use Prettier, GitHub CLI and its actions-lock extension (see the pinned versions in CI).
+
+```sh
+make install
+make lint test build
+make test-image
+```
+
+The image test uses Docker. It builds a non-root Distroless image with ko, starts it with a disposable broker and synthetic inventory, and exercises the status and monitoring endpoints. `make image` loads `ko.local/zota:latest` into the local Docker daemon.
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
