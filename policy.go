@@ -102,8 +102,10 @@ func (d Device) blockers(now time.Time, release Release, retry time.Time) []stri
 			}
 		case "ON":
 			switch {
-			case !d.MeteredSwitch || d.Restore != "on" || !strings.HasPrefix(d.PowerSource, "Mains"):
+			case !d.MeteredSwitch || !strings.HasPrefix(d.PowerSource, "Mains"):
 				reasons = append(reasons, "output ON")
+			case d.Restore != "on":
+				reasons = append(reasons, "ON switch requires restore ON")
 			case d.Watts == nil:
 				reasons = append(reasons, "standby power unknown")
 			case !d.standbyLoad():

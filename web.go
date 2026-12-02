@@ -32,7 +32,12 @@ var processStart = time.Now()
 var page = template.Must(template.ParseFS(assets, "status.html"))
 
 // DeviceRow describes the current decision for a device.
-type DeviceRow struct{ Name, Model, Version, Decision, QuietSince, Next string }
+type DeviceRow struct {
+	Name, Model, Version, Decision, QuietSince, Next string
+	QuietCause, PowerSource, Output, Restore, Load   string
+	Online                                           bool
+	Reasons                                          []string
+}
 
 // Status is an immutable snapshot for HTTP readers.
 type Status struct {
@@ -95,14 +100,19 @@ func (w *Web) Handler() http.Handler {
 	return mux
 }
 
-func (w *Web) metrics(rw http.ResponseWriter, _ *http.Request) {
-	s, _ := w.snapshot()
+// EligibleCount counts devices that satisfy the rollout policy.
+func (s Status) EligibleCount() int {
 	eligible := 0
 	for _, d := range s.Devices {
-		if d.Decision == "eligible" {
+		if d.Decision == eligibleStatus {
 			eligible++
 		}
 	}
+	return eligible
+}
+
+func (w *Web) metrics(rw http.ResponseWriter, _ *http.Request) {
+	s, _ := w.snapshot()
 	active := 0
 	if s.Attempt != "" {
 		active = 1
@@ -110,7 +120,7 @@ func (w *Web) metrics(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, err := fmt.Fprintf(rw, "# TYPE zota_held_releases gauge\nzota_held_releases %d\n"+
 		"# TYPE zota_active_attempt gauge\nzota_active_attempt %d\n"+
-		"# TYPE zota_eligible_devices gauge\nzota_eligible_devices %d\n", len(s.Holds), active, eligible)
+		"# TYPE zota_eligible_devices gauge\nzota_eligible_devices %d\n", len(s.Holds), active, s.EligibleCount())
 	if err != nil {
 		return
 	}

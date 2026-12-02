@@ -50,6 +50,22 @@ func TestStandbySwitch(t *testing.T) {
 	send(d.Name+"/availability", `{"state":"online"}`)
 	send(d.Name, report)
 	send(d.Name, `{"state":"ON","power_on_behavior":"on","power":0.2}`)
+	send(d.Name, `{"power":12,"update":{"state":"idle","installed_version":2,"latest_version":2}}`)
+	rows := j.Snapshot(&m, "observe", now).Devices
+	row := rows[0]
+	if row.Name != d.Name {
+		row = rows[1]
+	}
+	for _, want := range []string{"Firmware up to date", "load exceeds 0.5 W", "needs one quiet hour"} {
+		if !slices.Contains(row.Reasons, want) {
+			t.Fatal(row)
+		}
+	}
+	if row.Output != "ON" || row.Load != "12 W" || row.Restore != "on" || row.Next == "" ||
+		row.QuietCause != "Standby load changed" {
+		t.Fatal(row)
+	}
+	send(d.Name, `{"update":{"state":"available","installed_version":1,"latest_version":2}}`)
 	for _, sample := range []struct{ value, reason string }{
 		{"null", "standby power unknown"}, {"-1", "standby power unknown"}, {"0.501", "load exceeds 0.5 W"}, {"0.5", ""},
 	} {
@@ -66,6 +82,17 @@ func TestStandbySwitch(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	send(d.Name, `{"power":0.4}`)
+	if top := j.Snapshot(&m, "observe", now).Devices[0]; top.Decision != eligibleStatus || top.Load != "0.4 W" {
+		t.Fatal(top)
+	}
+	manual := NewJournal()
+	before := *d
+	d.Phase = updating
+	manual.Report(&m, d, before, ReportEvent{}, now)
+	if manual.Active.ExpectedRestore != "on" {
+		t.Fatal(manual)
+	}
+	d.Phase = available
 	req := j.Tick(&m, now, "check")
 	if req == nil || req.Topic != "a/get" || req.Body["power"] != "" {
 		t.Fatal(req)

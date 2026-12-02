@@ -68,7 +68,7 @@ func TestEligibility(t *testing.T) {
 			func(d *Device) { d.Output = "ON"; d.MeteredSwitch = true; d.Watts = new(0.0) },
 			Release{},
 			time.Time{},
-			"output ON",
+			"ON switch requires restore ON",
 		},
 		{func(d *Device) { d.Output = "" }, Release{}, time.Time{}, "output unknown"},
 	}

@@ -50,10 +50,21 @@ func TestWeb(t *testing.T) {
 	check("/healthz", 200)
 	check("/readyz", 503)
 	check("/missing", 404)
-	w.Set(Status{Mode: "Observe", Ready: true, Devices: []DeviceRow{{Name: "<example>"}}})
+	w.Set(Status{Mode: "observe", Ready: true, Devices: []DeviceRow{
+		{Name: "<example>", Decision: eligibleStatus, Reasons: []string{"Quiet for an hour"}},
+		{
+			Decision: "output ON", Reasons: []string{"output ON", "release held"},
+			Load: "15 W", Output: "ON", Restore: previous,
+		},
+	}})
 	check("/readyz", 200)
-	if !strings.Contains(check("/", 200).Body.String(), "&lt;example&gt;") {
-		t.Fatal("unsafe name")
+	body := check("/", 200).Body.String()
+	for _, want := range []string{
+		"&lt;example&gt;", "1 of 2 eligible", ">Eligible<", ">Ineligible<", "release held", "output ON", "15 W",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatal(want)
+		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

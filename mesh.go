@@ -67,6 +67,7 @@ type Observation struct {
 	Device
 
 	Phase, RestoreProperty string
+	QuietCause             string
 	LastSeen               time.Time
 	Progress               string
 	Reported               bool
@@ -186,10 +187,11 @@ func (m *Mesh) Receive(topic string, payload []byte, retained bool, now time.Tim
 	return m.Ready(), nil
 }
 
-func (m *Mesh) touch(addresses []string, now time.Time) {
+func (m *Mesh) touch(addresses []string, now time.Time, cause string) {
 	for _, addr := range addresses {
 		if d := m.Devices[addr]; d != nil {
 			d.lastUse = now
+			d.QuietCause = cause
 			d.QuietSince = now
 		}
 	}
@@ -240,7 +242,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 					addresses = m.routes[before]
 				}
 			}
-			m.touch(addresses, now)
+			m.touch(addresses, now, "Control command")
 		}
 		return nil
 	}
@@ -262,6 +264,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	if availability {
 		online := fields[stateField] == "online"
 		if d.Online != online {
+			d.QuietCause = "Availability changed"
 			d.QuietSince = now
 		}
 		d.Online = online
@@ -276,6 +279,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		d.Target = 0
 		d.Available = false
 		d.QuietSince = now
+		d.QuietCause = "Waiting for a report"
 		d.fields = map[string]any{}
 		d.Restore = ""
 		d.Output = ""
@@ -293,6 +297,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 			continue
 		}
 		if value, ok := fields[key]; ok && !reflect.DeepEqual(value, d.fields[key]) {
+			d.QuietCause = "Changed: " + strings.ReplaceAll(key, "_", " ")
 			if _, known := d.fields[key]; known && !retained {
 				d.lastUse = now
 			}
@@ -306,6 +311,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 			d.Watts = &watts
 		}
 		if wasStandby != d.standbyLoad() {
+			d.QuietCause = "Standby load changed"
 			if _, known := d.fields["power"]; known && !retained {
 				d.lastUse = now
 			}
@@ -315,13 +321,12 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	if v, ok := fields["action"].(string); ok && v != "" && !retained {
 		d.lastUse = now
 		d.QuietSince = now
-		m.touch(m.bound[d.Address], now)
+		d.QuietCause = "Device action"
+		m.touch(m.bound[d.Address], now, "Bound remote action")
 	}
 	d.lastReport = fields
 	maps.Copy(d.fields, fields)
-	if !d.Reported {
-		d.QuietSince = now
-	}
+	firstReport := !d.Reported
 	d.Reported = true
 	d.Output = stringValue(d.fields[stateField])
 	low, known := d.fields["battery_low"].(bool)
@@ -333,7 +338,12 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		d.Restore = previous
 	}
 	if oldRestore != d.Restore {
+		d.QuietCause = "Restart setting changed"
 		d.QuietSince = now
+	}
+	if firstReport {
+		d.QuietSince = now
+		d.QuietCause = "First report"
 	}
 	d.LastSeen = time.Time{}
 	if seen, ok := fields["last_seen"].(string); ok {

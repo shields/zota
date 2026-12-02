@@ -28,18 +28,19 @@ import (
 )
 
 const (
-	idle       = "idle"
-	stateField = "state"
-	opSchedule = "schedule"
-	battery    = "Battery"
-	available  = "available"
-	updating   = "updating"
-	scheduled  = "scheduled"
-	recovering = "recovering"
-	checking   = "preflight"
-	sent       = "requested"
-	canceling  = "unscheduling"
-	otaPath    = "bridge/request/device/ota_update/"
+	eligibleStatus = "eligible"
+	idle           = "idle"
+	stateField     = "state"
+	opSchedule     = "schedule"
+	battery        = "Battery"
+	available      = "available"
+	updating       = "updating"
+	scheduled      = "scheduled"
+	recovering     = "recovering"
+	checking       = "preflight"
+	sent           = "requested"
+	canceling      = "unscheduling"
+	otaPath        = "bridge/request/device/ota_update/"
 )
 
 // Attempt is recorded before sending any request that can start firmware transfer.
@@ -91,9 +92,9 @@ func meshBusy(m *Mesh) bool {
 }
 
 type rankedDevice struct {
-	device *Observation
-	reason string
-	tie    [sha256.Size]byte
+	device  *Observation
+	reasons []string
+	tie     [sha256.Size]byte
 }
 
 func preferredFirst(a, b bool) int {
@@ -112,12 +113,12 @@ func (j *Journal) rankedDevices(m *Mesh, now time.Time) []rankedDevice {
 	window := strconv.FormatInt(now.Unix()/900, 10) + ":"
 	for _, d := range m.Devices {
 		devices = append(devices, rankedDevice{
-			device: d, reason: d.Reason(now, j.release(d.Key()), j.Cooldowns[d.Address]),
+			device: d, reasons: d.blockers(now, j.release(d.Key()), j.Cooldowns[d.Address]),
 			tie: sha256.Sum256([]byte(window + d.Address)),
 		})
 	}
 	slices.SortFunc(devices, func(a, b rankedDevice) int {
-		return cmp.Or(preferredFirst(a.reason == "", b.reason == ""),
+		return cmp.Or(preferredFirst(len(a.reasons) == 0, len(b.reasons) == 0),
 			preferredFirst(a.device.PowerSource != battery, b.device.PowerSource != battery),
 			a.device.lastUse.Compare(b.device.lastUse), bytes.Compare(a.tie[:], b.tie[:]))
 	})
@@ -129,7 +130,7 @@ func (j *Journal) candidate(m *Mesh, now time.Time) *Observation {
 		return nil
 	}
 	devices := j.rankedDevices(m, now)
-	if len(devices) == 0 || devices[0].reason != "" {
+	if len(devices) == 0 || len(devices[0].reasons) > 0 {
 		return nil
 	}
 	return devices[0].device
@@ -303,8 +304,12 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 	if a == nil && !retained && before.Available && before.Target > before.Installed &&
 		(d.Phase == updating || d.Installed == before.Target) {
 		a = &Attempt{
-			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output, ExpectedRestore: before.Restore,
+			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output, ExpectedRestore: previous,
 			Target: before.Target, Started: now, Since: now,
+		}
+		if before.Output == "ON" && before.Restore == "on" && before.MeteredSwitch && before.standbyLoad() &&
+			strings.HasPrefix(before.PowerSource, "Mains") {
+			a.ExpectedRestore = "on"
 		}
 		j.Active = a
 	}
@@ -412,7 +417,7 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		s.Decision = "Waiting for Zigbee2MQTT"
 	case meshBusy(m):
 		s.Decision = "Waiting for device reports or an existing OTA operation"
-	case len(devices) > 0 && devices[0].reason == "":
+	case len(devices) > 0 && len(devices[0].reasons) == 0:
 		s.Decision = "Next device: " + devices[0].device.Name
 	default:
 		s.Decision = "Waiting for an eligible device"
@@ -434,13 +439,20 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		d := item.device
 		r := j.release(d.Key())
 		retry := j.Cooldowns[d.Address]
-		reason := item.reason
-		if reason == "" {
-			reason = "eligible"
+		reason := eligibleStatus
+		reasons := item.reasons
+		if len(reasons) > 0 {
+			reason = reasons[0]
+			if reason == "no confirmed upgrade" && d.Phase == idle && d.Installed > 0 && d.Installed == d.Target {
+				reasons[0] = "Firmware up to date"
+			}
 		}
 		next := r.Next()
 		if retry.After(next) {
 			next = retry
+		}
+		if quietEnd := d.QuietSince.Add(time.Hour); quietEnd.After(next) && d.Reported {
+			next = quietEnd
 		}
 		nextText := ""
 		if next.After(now) {
@@ -464,7 +476,28 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		if d.Reported {
 			quietSince = d.QuietSince.UTC().Format(time.DateTime)
 		}
-		s.Devices = append(s.Devices, DeviceRow{d.Name, d.Model, firmware, reason, quietSince, nextText})
+		row := DeviceRow{
+			Name: d.Name, Model: d.Model, Version: firmware, Decision: reason,
+			QuietSince: quietSince, Next: nextText, QuietCause: d.QuietCause, Reasons: reasons, Online: d.Online,
+			PowerSource: d.PowerSource,
+		}
+		if d.Actuator {
+			row.Output = cmp.Or(d.Output, "Unknown")
+			row.Restore = cmp.Or(d.Restore, "unknown")
+		}
+		if d.Watts != nil {
+			row.Load = strconv.FormatFloat(*d.Watts, 'f', -1, 64) + " W"
+		}
+		switch {
+		case reason == eligibleStatus && d.Output == "ON":
+			row.Reasons = []string{"Metered standby at or below 0.5 W for at least 1h"}
+		case reason == eligibleStatus:
+			row.Reasons = []string{"Update available · quiet for at least 1h"}
+		case d.Phase == updating || d.Phase == scheduled:
+			row.Reasons = append([]string{reason}, row.Reasons...)
+		default:
+		}
+		s.Devices = append(s.Devices, row)
 	}
 	return s
 }

@@ -16,7 +16,7 @@ limitations under the License.
 
 # Zota
 
-Zota coordinates firmware updates for Zigbee2MQTT. Run it in observe mode to see which device it would choose and why. Its read-only HTTP page shows the current decision, each device’s firmware and eligibility, transfer progress, cooldown deadlines, and held releases. The page updates as reports arrive.
+Zota coordinates firmware updates for Zigbee2MQTT. Run it in observe mode to see which device it would choose and why. Its read-only HTTP page ranks devices by rollout priority and shows every eligibility blocker alongside reported output, power and restart behavior. The activity column explains what last restarted the quiet hour and shows any outstanding time gate in UTC. The page also shows transfer progress and held releases. The page updates as reports arrive.
 
 ## Run locally
 
