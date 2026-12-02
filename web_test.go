@@ -60,7 +60,7 @@ func TestWeb(t *testing.T) {
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/events", nil)
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, req)
-	if !strings.Contains(rw.Body.String(), "data: ") {
+	if !strings.Contains(rw.Body.String(), "data: ") || !strings.Contains(rw.Body.String(), "Uptime ") {
 		t.Fatal(rw.Body)
 	}
 	w.Set(Status{Attempt: "fixture", Holds: []string{"held"}, Devices: []DeviceRow{{Decision: "eligible"}}})

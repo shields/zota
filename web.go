@@ -21,10 +21,13 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed status.html
 var assets embed.FS
+
+var processStart = time.Now()
 
 var page = template.Must(template.ParseFS(assets, "status.html"))
 
@@ -37,6 +40,7 @@ type Status struct {
 	Ready                            bool
 	Devices                          []DeviceRow
 	Holds                            []string
+	Uptime                           time.Duration
 }
 
 // Web serves the latest snapshot and signals connected browsers on changes.
@@ -63,7 +67,9 @@ func (w *Web) snapshot() (Status, <-chan struct{}) {
 	if w.changed == nil {
 		w.changed = make(chan struct{})
 	}
-	return w.status, w.changed
+	s := w.status
+	s.Uptime = time.Since(processStart).Truncate(time.Second)
+	return s, w.changed
 }
 
 // Handler exposes the status, event stream, and probes on the same listener.

@@ -16,6 +16,7 @@ package zota
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -87,26 +88,49 @@ func meshBusy(m *Mesh) bool {
 	return false
 }
 
+type rankedDevice struct {
+	device *Observation
+	reason string
+	tie    [sha256.Size]byte
+}
+
+func preferredFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	default:
+		return 1
+	}
+}
+
+func (j *Journal) rankedDevices(m *Mesh, now time.Time) []rankedDevice {
+	devices := make([]rankedDevice, 0, len(m.Devices))
+	window := strconv.FormatInt(now.Unix()/900, 10) + ":"
+	for _, d := range m.Devices {
+		devices = append(devices, rankedDevice{
+			device: d, reason: d.Reason(now, j.release(d.Key()), j.Cooldowns[d.Address]),
+			tie: sha256.Sum256([]byte(window + d.Address)),
+		})
+	}
+	slices.SortFunc(devices, func(a, b rankedDevice) int {
+		return cmp.Or(preferredFirst(a.reason == "", b.reason == ""),
+			preferredFirst(a.device.PowerSource != battery, b.device.PowerSource != battery),
+			a.device.lastUse.Compare(b.device.lastUse), bytes.Compare(a.tie[:], b.tie[:]))
+	})
+	return devices
+}
+
 func (j *Journal) candidate(m *Mesh, now time.Time) *Observation {
 	if !m.Ready() || j.Active != nil || meshBusy(m) {
 		return nil
 	}
-	var best *Observation
-	var bestRank [sha256.Size]byte
-	window := strconv.FormatInt(now.Unix()/900, 10) + ":"
-	for _, d := range m.Devices {
-		if d.Reason(now, j.release(d.Key()), j.Cooldowns[d.Address]) != "" {
-			continue
-		}
-		rank := sha256.Sum256([]byte(window + d.Address))
-		if best == nil || best.PowerSource == battery && d.PowerSource != battery ||
-			(best.PowerSource == battery) == (d.PowerSource == battery) && (d.lastUse.Before(best.lastUse) ||
-				d.lastUse.Equal(best.lastUse) && bytes.Compare(rank[:], bestRank[:]) < 0) {
-			bestRank = rank
-			best = d
-		}
+	devices := j.rankedDevices(m, now)
+	if len(devices) == 0 || devices[0].reason != "" {
+		return nil
 	}
-	return best
+	return devices[0].device
 }
 
 func command(a *Attempt, op string) *Request {
@@ -370,14 +394,16 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any) {
 // Snapshot describes the current queue without starting an update.
 func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 	s := Status{Mode: mode, Ready: m.Ready(), Updated: now.UTC().Format(time.DateTime)}
-	s.Decision = "Waiting for an eligible device"
-	if !s.Ready {
+	devices := j.rankedDevices(m, now)
+	switch {
+	case !s.Ready:
 		s.Decision = "Waiting for Zigbee2MQTT"
-	} else if meshBusy(m) {
+	case meshBusy(m):
 		s.Decision = "Waiting for device reports or an existing OTA operation"
-	}
-	if d := j.candidate(m, now); d != nil {
-		s.Decision = "Next device: " + d.Name
+	case len(devices) > 0 && devices[0].reason == "":
+		s.Decision = "Next device: " + devices[0].device.Name
+	default:
+		s.Decision = "Waiting for an eligible device"
 	}
 	if a := j.Active; a != nil {
 		name := a.Address
@@ -392,11 +418,11 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 			s.Holds = append(s.Holds, key+" · "+r.Hold)
 		}
 	}
-	for _, addr := range slices.Sorted(maps.Keys(m.Devices)) {
-		d := m.Devices[addr]
+	for _, item := range devices {
+		d := item.device
 		r := j.release(d.Key())
-		retry := j.Cooldowns[addr]
-		reason := d.Reason(now, r, retry)
+		retry := j.Cooldowns[d.Address]
+		reason := item.reason
 		if reason == "" {
 			reason = "eligible"
 		}

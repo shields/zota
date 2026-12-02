@@ -20,12 +20,13 @@ limitations under the License.
 :root{color-scheme:light dark;font-family:system-ui,sans-serif;color:#1f2833;background:#f6f8fa}
 body{max-width:75rem;margin:auto;padding:2rem 4vw}header{display:flex;align-items:baseline;gap:1rem;border-bottom:1px solid #aeb8c3}
 h1{font-size:2.6rem;margin:.2em 0}h2{font-size:1.1rem;margin:1.7em 0 .5em}p{line-height:1.6}small{font-variant-numeric:tabular-nums}
+.summary{display:flex;align-items:baseline;justify-content:space-between;gap:.4rem 1rem;flex-wrap:wrap}
 .table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:.95rem}
 th,td{padding:.7em;border-bottom:1px solid #b7c1ca}th{font-weight:600}td{vertical-align:top}
 @media(prefers-color-scheme:dark){:root{color:#e0e7ef;background:#151b22}}
 </style></head><body><header><h1>Zota</h1><span>Firmware updates</span></header><main>{{template "panel" .}}</main>
 <script>const feed=new EventSource("/events");feed.onmessage=e=>{document.querySelector("main").innerHTML=e.data;document.querySelector("#connection").hidden=true};feed.onerror=()=>{document.querySelector("#connection").hidden=false};</script><p id="connection" hidden>Live connection interrupted. Reconnecting…</p></body></html>
-{{define "panel"}}<p><strong>{{.Mode}}</strong> · {{.Decision}}</p>{{if .Attempt}}<h2>Active attempt</h2><p>{{.Attempt}}</p>{{end}}
+{{define "panel"}}<div class="summary"><p><strong>{{.Mode}}</strong> · {{.Decision}}</p><small>Uptime {{.Uptime}}</small></div>{{if .Attempt}}<h2>Active attempt</h2><p>{{.Attempt}}</p>{{end}}
 {{if .Holds}}<h2>Held releases</h2><ul>{{range .Holds}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{if .Devices}}<div class="table"><table><thead><tr><th>Device</th><th>Model</th><th>Firmware</th><th>Decision</th><th>Quiet since (UTC)</th><th>Retry after (UTC)</th></tr></thead><tbody>
 {{range .Devices}}<tr><td>{{.Name}}</td><td>{{.Model}}</td><td>{{.Version}}</td><td>{{.Decision}}</td><td>{{.QuietSince}}</td><td>{{.Next}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>Waiting for device inventory.</p>{{end}}

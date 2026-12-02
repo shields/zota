@@ -41,6 +41,10 @@ func TestCandidateTies(t *testing.T) {
 		if j.candidate(&m, now.Add(time.Second)) != first {
 			t.Fatal("rename changed selection")
 		}
+		snapshot := j.Snapshot(&m, "observe", now)
+		if snapshot.Devices[0].Name != first.Name || snapshot.Decision != "Next device: "+first.Name {
+			t.Fatal(snapshot)
+		}
 		selected[first.Address] = true
 		now = now.Add(15 * time.Minute)
 	}
@@ -54,6 +58,10 @@ func TestCandidateTies(t *testing.T) {
 	b.lastUse = now.Add(-time.Hour)
 	if j.candidate(&m, now) != a {
 		t.Fatal("older use lost priority")
+	}
+	a.Online = false
+	if rows := j.Snapshot(&m, "observe", now).Devices; rows[0].Name != b.Name || rows[1].Decision != "offline" {
+		t.Fatal(rows)
 	}
 }
 
@@ -165,6 +173,7 @@ func TestRollout(t *testing.T) {
 	j.Response("schedule", "ok", "id", now)
 	d.Phase = updating
 	sensor.Phase = scheduled
+	sensor.Available = false
 	if table := status(); table.Devices[0].Decision != "updating" || table.Devices[1].Decision != scheduled {
 		t.Fatal(table)
 	}
@@ -186,6 +195,7 @@ func TestRollout(t *testing.T) {
 	}
 	j.Response("unschedule", "ok", "id", now)
 	sensor.Phase = available
+	sensor.Available = true
 	if tick() != nil || !j.Cooldowns["b"].Equal(now.Add(7*24*time.Hour)) {
 		t.Fatal(j)
 	}
