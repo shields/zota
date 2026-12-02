@@ -23,6 +23,8 @@ import (
 )
 
 const (
+	stateField = "state"
+	opSchedule = "schedule"
 	battery    = "Battery"
 	available  = "available"
 	updating   = "updating"
@@ -101,7 +103,7 @@ func command(a *Attempt, op string) *Request {
 }
 
 func read(d *Observation) *Request {
-	body := map[string]any{"state": ""}
+	body := map[string]any{stateField: ""}
 	if d.RestoreProperty != "" {
 		body[d.RestoreProperty] = ""
 	}
@@ -192,7 +194,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 		return read(d)
 	}
 	a.Stage = sent
-	return command(a, "schedule")
+	return command(a, opSchedule)
 }
 
 // Response handles only replies belonging to the outstanding transaction.
@@ -206,7 +208,7 @@ func (j *Journal) Response(op, status, tx string, now time.Time) {
 		if a.Stage == canceling && status == "ok" {
 			j.cooldown(now)
 		}
-	case "schedule", "update":
+	case opSchedule, "update":
 		if a.Stage != sent && a.Stage != updating {
 			return
 		}
@@ -215,7 +217,7 @@ func (j *Journal) Response(op, status, tx string, now time.Time) {
 			return
 		}
 		a.Since = now
-		if op == "schedule" {
+		if op == opSchedule {
 			a.Stage = scheduled
 		} else {
 			a.Stage = recovering
@@ -246,7 +248,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		return nil
 	}
 	if a.Stage == checking {
-		if retained || !d.LastSeen.After(a.Started) || fields[d.RestoreProperty] == nil || fields["state"] == nil {
+		if retained || !d.LastSeen.After(a.Started) || fields[d.RestoreProperty] == nil || fields[stateField] == nil {
 			return nil
 		}
 		if d.Reason(now, j.release(a.Release), j.Cooldowns[d.Address]) != "" || meshBusy(m) || d.Key() != a.Release {
@@ -256,7 +258,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		a.Stage = sent
 		a.Since = now
 		if d.PowerSource == battery {
-			return command(a, "schedule")
+			return command(a, opSchedule)
 		}
 		return command(a, "update")
 	}
@@ -283,7 +285,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		return nil
 	}
 	if d.Actuator {
-		if fields["state"] == nil || a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) {
+		if fields[stateField] == nil || a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) {
 			return nil
 		}
 		if d.Output != a.Expected {
@@ -317,7 +319,7 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any) {
 		j.Active = nil
 		return
 	}
-	state := stringValue(fields["state"])
+	state := stringValue(fields[stateField])
 	if state == "ON" || state == "OFF" {
 		a.Expected = state
 		a.Uncertain = false

@@ -80,6 +80,7 @@ linters:
 
     misspell:
       locale: US
+      ignore-rules: [mosquitto]
 
     nakedret:
       max-func-lines: 30

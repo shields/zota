@@ -68,6 +68,7 @@ type Observation struct {
 	Phase, RestoreProperty string
 	LastSeen               time.Time
 	Reported               bool
+	lastReport             map[string]any
 	fields                 map[string]any
 }
 
@@ -223,7 +224,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		}
 	}
 	if availability {
-		online := fields["state"] == "online"
+		online := fields[stateField] == "online"
 		if d.Online != online {
 			d.QuietSince = now
 		}
@@ -240,7 +241,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		return nil
 	}
 	for _, key := range []string{
-		"state", "brightness", "color", "color_temp", "color_mode", "effect",
+		stateField, "brightness", "color", "color_temp", "color_mode", "effect",
 		"fan_mode", "contact", "occupancy", "presence", "vibration", "water_leak",
 	} {
 		if value, ok := fields[key]; ok && !reflect.DeepEqual(value, d.fields[key]) {
@@ -258,12 +259,13 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		d.QuietSince = now
 		m.touch(m.bound[d.Address], now)
 	}
+	d.lastReport = fields
 	maps.Copy(d.fields, fields)
 	if !d.Reported {
 		d.QuietSince = now
 	}
 	d.Reported = true
-	d.Output = stringValue(d.fields["state"])
+	d.Output = stringValue(d.fields[stateField])
 	low, known := d.fields["battery_low"].(bool)
 	d.LowBattery = known && low
 	v := d.fields[d.RestoreProperty]
@@ -279,7 +281,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		d.LastSeen = parsed
 	}
 	if update, ok := fields["update"].(map[string]any); ok {
-		d.Phase = stringValue(update["state"])
+		d.Phase = stringValue(update[stateField])
 		d.Available = d.Phase == "available"
 		d.Installed = version(update["installed_version"])
 		d.Target = version(update["latest_version"])

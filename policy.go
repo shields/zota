@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+const previous = "previous"
+
 // Device holds the observations used to select one firmware recipient.
 type Device struct {
 	Name, Address, Vendor, Model, PowerSource, Output, Restore                  string
@@ -76,7 +78,7 @@ func (d Device) Reason(now time.Time, release Release, retry time.Time) string {
 		return "low battery"
 	case d.PowerSource != "Battery" && !strings.HasPrefix(d.PowerSource, "Mains"):
 		return "unknown power source"
-	case d.Actuator && d.Restore != "previous":
+	case d.Actuator && d.Restore != previous:
 		return "restore previous unconfirmed"
 	case d.Actuator && d.Output != "OFF" && (!d.MeteredSwitch || d.Output != "ON" || !d.ZeroLoad):
 		return "output in use or unknown"
