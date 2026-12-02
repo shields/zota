@@ -369,7 +369,7 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any) {
 
 // Snapshot describes the current queue without starting an update.
 func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
-	s := Status{Mode: mode, Ready: m.Ready(), Updated: now.UTC().Format(time.RFC3339)}
+	s := Status{Mode: mode, Ready: m.Ready(), Updated: now.UTC().Format(time.DateTime)}
 	s.Decision = "Waiting for an eligible device"
 	if !s.Ready {
 		s.Decision = "Waiting for Zigbee2MQTT"
@@ -384,7 +384,7 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		if device := m.Devices[a.Address]; device != nil {
 			name = device.Name
 		}
-		s.Attempt = name + " · " + a.Stage + " · since " + a.Since.UTC().Format(time.RFC3339)
+		s.Attempt = name + " · " + a.Stage + " · since " + a.Since.UTC().Format(time.DateTime)
 		s.Decision = "Monitoring firmware operation"
 	}
 	for _, key := range slices.Sorted(maps.Keys(j.Releases)) {
@@ -406,7 +406,7 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		}
 		nextText := ""
 		if next.After(now) {
-			nextText = next.UTC().Format(time.RFC3339)
+			nextText = next.UTC().Format(time.DateTime)
 		}
 		firmware := "—"
 		if d.Phase != "" {
@@ -424,7 +424,7 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		}
 		quietSince := ""
 		if d.Reported {
-			quietSince = d.QuietSince.UTC().Format(time.RFC3339)
+			quietSince = d.QuietSince.UTC().Format(time.DateTime)
 		}
 		s.Devices = append(s.Devices, DeviceRow{d.Name, d.Model, firmware, reason, quietSince, nextText})
 	}

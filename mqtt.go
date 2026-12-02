@@ -106,7 +106,7 @@ func (c Config) clientConfig(ctx context.Context, incoming chan<- Packet) (autop
 // Run restores subscriptions and observation history on each connection.
 func Run(ctx context.Context, w *Web, c Config) error {
 	for ctx.Err() == nil {
-		w.Set(Status{Mode: c.Mode, Decision: "Connecting to MQTT", Updated: time.Now().UTC().Format(time.RFC3339)})
+		w.Set(Status{Mode: c.Mode, Decision: "Connecting to MQTT", Updated: time.Now().UTC().Format(time.DateTime)})
 		err := session(ctx, w, c)
 		if !errors.Is(err, errLost) {
 			return err

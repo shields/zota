@@ -27,6 +27,6 @@ th,td{padding:.7em;border-bottom:1px solid #b7c1ca}th{font-weight:600}td{vertica
 <script>const feed=new EventSource("/events");feed.onmessage=e=>{document.querySelector("main").innerHTML=e.data;document.querySelector("#connection").hidden=true};feed.onerror=()=>{document.querySelector("#connection").hidden=false};</script><p id="connection" hidden>Live connection interrupted. Reconnecting…</p></body></html>
 {{define "panel"}}<p><strong>{{.Mode}}</strong> · {{.Decision}}</p>{{if .Attempt}}<h2>Active attempt</h2><p>{{.Attempt}}</p>{{end}}
 {{if .Holds}}<h2>Held releases</h2><ul>{{range .Holds}}<li>{{.}}</li>{{end}}</ul>{{end}}
-<h2>Devices</h2>{{if .Devices}}<div class="table"><table><thead><tr><th>Device</th><th>Model</th><th>Firmware</th><th>Decision</th><th>Quiet since (UTC)</th><th>Retry after (UTC)</th></tr></thead><tbody>
+{{if .Devices}}<div class="table"><table><thead><tr><th>Device</th><th>Model</th><th>Firmware</th><th>Decision</th><th>Quiet since (UTC)</th><th>Retry after (UTC)</th></tr></thead><tbody>
 {{range .Devices}}<tr><td>{{.Name}}</td><td>{{.Model}}</td><td>{{.Version}}</td><td>{{.Decision}}</td><td>{{.QuietSince}}</td><td>{{.Next}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>Waiting for device inventory.</p>{{end}}
 <small>Updated {{.Updated}}</small>{{end}}
