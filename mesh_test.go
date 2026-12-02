@@ -1,0 +1,96 @@
+// Copyright © 2026 Michael Shields
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package zota
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+const catalog = `[{"type":"Coordinator"},{"friendly_name":"exhibit/prism","ieee_address":"a","power_source":"Mains",
+"definition":{"vendor":"Example","model":"P1","supports_ota":true,"exposes":[{"type":"switch"},
+{"type":"enum","property":"power_on_behavior"}]}},{"friendly_name":"wand","ieee_address":"b","power_source":"Battery",
+"endpoints":{"1":{"bindings":[{"target":{"id":9}},{"target":{"ieee_address":"a"}}]}}}]`
+
+const (
+	groups = `[{"id":9,"friendly_name":"exhibit/all","members":[{"ieee_address":"a"}]}]`
+	report = `{"state":"OFF","power_on_behavior":"previous","last_seen":"2020-01-01T00:00:00Z",
+"power":0,"update":{"state":"available","installed_version":1,"latest_version":2}}`
+)
+
+func TestMesh(t *testing.T) {
+	t.Parallel()
+	var m Mesh
+	now := time.Unix(1750000000, 0)
+	send := func(topic, payload string, retained bool) bool {
+		t.Helper()
+		replay, err := m.Receive(topic, []byte(payload), retained, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return replay
+	}
+	for _, topic := range []string{"bridge/devices", "bridge/groups", "bridge/state"} {
+		if _, err := m.Receive(topic, []byte("bad"), false, now); err == nil {
+			t.Fatal(topic)
+		}
+	}
+	for _, pair := range [][2]string{
+		{"bridge/devices", catalog}, {"bridge/groups", groups}, {"bridge/state", `{"state":"online"}`},
+	} {
+		replay := send(pair[0], pair[1], true)
+		if replay != (pair[0] == "bridge/state") || send(pair[0], pair[1], true) {
+			t.Fatal(pair)
+		}
+	}
+	if !slices.Contains(m.Topics(), "exhibit/all") || !m.Ready() {
+		t.Fatal(m.Topics())
+	}
+	const name = "exhibit/prism"
+	send(name+"/availability", `{"state":"online"}`, true)
+	send(name, report, true)
+	d := m.Devices["a"]
+	if d.Reason(now.Add(time.Hour), Release{}, time.Time{}) != "" || d.Target != 2 || !d.ZeroLoad {
+		t.Fatal(d)
+	}
+	for _, topic := range []string{"exhibit/all/set", "9/set/state", "a/1/set", "exhibit/prism/set", "wand"} {
+		now = now.Add(time.Hour)
+		send(topic, `{"action":"press"}`, false)
+		if !d.QuietSince.Equal(now) {
+			t.Fatal(topic)
+		}
+	}
+	now = now.Add(time.Minute)
+	send("a/set", "OFF", true)
+	send(name, `{"linkquality":90}`, false)
+	send("unknown", "", false)
+	send("a", "", false)
+	if d.QuietSince.Equal(now) {
+		t.Fatal("telemetry reset timer")
+	}
+	for _, payload := range []string{"bad", `{"last_seen":"bad"}`} {
+		if _, err := m.Receive(name, []byte(payload), false, now); err == nil {
+			t.Fatal(payload)
+		}
+	}
+	send(name, "", true)
+	if d.Available || d.Reported {
+		t.Fatal(d)
+	}
+	if version(-1) != 0 || stringValue(nil) != "" {
+		t.Fatal("invalid values")
+	}
+}
