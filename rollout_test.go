@@ -102,6 +102,10 @@ func TestRollout(t *testing.T) {
 	if tick().Topic != "a/get" || status().Attempt == "" {
 		t.Fatal(j)
 	}
+	j.UserCommand(&m, "exhibit/set", map[string]any{"color_temp": float64(270)})
+	if j.Active == nil {
+		t.Fatal("temperature fade canceled preflight")
+	}
 	j.UserCommand(&m, "exhibit/1/set", map[string]any{})
 	if j.Active != nil {
 		t.Fatal("stale preflight")

@@ -67,6 +67,32 @@ func TestMesh(t *testing.T) {
 	if d.Reason(now.Add(time.Hour), Release{}, time.Time{}) != "" || d.Target != 2 || !d.ZeroLoad {
 		t.Fatal(d)
 	}
+	baseline := d.QuietSince
+	now = now.Add(time.Minute)
+	for _, p := range [][2]string{
+		{"exhibit/all/set", `{"color_temp":235,"transition":5}`},
+		{"a/1/set/color_temp", "235"},
+		{"a/set", `{"command":{"cluster":"lightingColorCtrl","command":"moveToColorTemp",
+ "payload":{"colortemp":240,"optionsMask":1,"optionsOverride":1,"transtime":0}}}`},
+		{name, `{"color_mode":"color_temp","color_temp":240,"color":{"x":0.4}}`},
+	} {
+		send(p[0], p[1], false)
+		if !d.QuietSince.Equal(baseline) || !d.lastUse.IsZero() {
+			t.Fatal(p)
+		}
+	}
+	for _, p := range [][2]string{
+		{"a/set", `{"color_temp":245,"transition":1}`},
+		{"9/set", `{"color_temp":245,"brightness":10}`},
+		{"a/set/color_temp", "bad"},
+		{name, `{"color_mode":"xy","color":{"x":0.1}}`},
+	} {
+		now = now.Add(time.Minute)
+		send(p[0], p[1], false)
+		if !d.QuietSince.Equal(now) {
+			t.Fatal(p)
+		}
+	}
 	for _, topic := range []string{"exhibit/all/set", "9/set/state", "a/1/set", "exhibit/prism/set", "wand"} {
 		now = now.Add(time.Hour)
 		send(topic, `{"action":"press"}`, false)

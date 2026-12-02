@@ -363,7 +363,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 // UserCommand tracks intended output while an actuator is being upgraded.
 func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any) {
 	a := j.Active
-	if a == nil {
+	if a == nil || temperatureOnly(fields) {
 		return
 	}
 	target, _, ok := strings.Cut(topic+"/", "/set/")

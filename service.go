@@ -191,15 +191,8 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 		d := s.Mesh.Devices[before.Address]
 		req = s.Journal.Report(&s.Mesh, d, before, ReportEvent{d.lastReport, p.Retained}, now)
 	case !p.Retained && strings.Contains(topic, "/set"):
-		fields := map[string]any{}
-		if strings.HasSuffix(topic, "/set/state") {
-			fields[stateField] = string(p.Data)
-		} else if strings.HasSuffix(topic, "/set") {
-			if err := json.Unmarshal(p.Data, &fields); err != nil {
-				fields = map[string]any{stateField: "unknown"}
-			}
-		}
-		s.Journal.UserCommand(&s.Mesh, topic, fields)
+		_, attr, _ := strings.Cut(topic+"/", "/set/")
+		s.Journal.UserCommand(&s.Mesh, topic, commandFields(strings.TrimSuffix(attr, "/"), p.Data))
 	case replay && s.Journal.Active != nil:
 		s.Journal.Active.Uncertain = true
 	default:

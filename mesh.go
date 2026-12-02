@@ -201,10 +201,38 @@ type message struct {
 	retained bool
 }
 
+func commandFields(attribute string, payload []byte) map[string]any {
+	if attribute != "" {
+		if attribute == "color_temp" {
+			var n float64
+			if json.Unmarshal(payload, &n) == nil {
+				return map[string]any{attribute: n}
+			}
+		}
+		return map[string]any{attribute: string(payload)}
+	}
+	var fields map[string]any
+	if json.Unmarshal(payload, &fields) != nil {
+		return nil
+	}
+	return fields
+}
+
+func temperatureOnly(fields map[string]any) bool {
+	if n, ok := fields["color_temp"].(float64); ok && n > 0 {
+		return len(fields) == 1 || len(fields) == 2 && fields["transition"] == float64(5)
+	}
+	cmd, cmdOK := fields["command"].(map[string]any)
+	body, bodyOK := cmd["payload"].(map[string]any)
+	n, numberOK := body["colortemp"].(float64)
+	return cmdOK && bodyOK && numberOK && len(fields) == 1 &&
+		cmd["cluster"] == "lightingColorCtrl" && cmd["command"] == "moveToColorTemp" && n > 0
+}
+
 func (m *Mesh) observe(msg message, now time.Time) error {
 	topic, payload, retained := msg.topic, msg.payload, msg.retained
-	if target, _, ok := strings.Cut(topic+"/", "/set/"); ok {
-		if !retained && target != "" {
+	if target, attr, ok := strings.Cut(topic+"/", "/set/"); ok {
+		if !retained && target != "" && !temperatureOnly(commandFields(strings.TrimSuffix(attr, "/"), payload)) {
 			addresses, found := m.routes[target]
 			if !found {
 				before, _, ok := strings.CutLast(target, "/")
@@ -253,10 +281,17 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		d.Output = ""
 		return nil
 	}
+	mode := fields["color_mode"]
+	if mode == nil {
+		mode = d.fields["color_mode"]
+	}
 	for _, key := range []string{
-		stateField, "brightness", "color", "color_temp", "color_mode", "effect",
+		stateField, "brightness", "color", "color_mode", "effect",
 		"fan_mode", "contact", "occupancy", "presence", "vibration", "water_leak",
 	} {
+		if (key == "color" || key == "color_mode") && mode == "color_temp" {
+			continue
+		}
 		if value, ok := fields[key]; ok && !reflect.DeepEqual(value, d.fields[key]) {
 			if _, known := d.fields[key]; known && !retained {
 				d.lastUse = now
