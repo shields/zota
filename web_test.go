@@ -51,9 +51,12 @@ func TestWeb(t *testing.T) {
 	check("/readyz", 503)
 	check("/missing", 404)
 	w.Set(Status{Mode: "observe", Ready: true, Devices: []DeviceRow{
-		{Name: "<example>", Decision: eligibleStatus, UpdateAvailable: true, Reasons: []string{"Quiet for an hour"}},
 		{
-			Decision: "output ON", Reasons: []string{"output ON", "release held"},
+			Name: "<example>", Decision: eligibleStatus, Eligibility: "Eligible",
+			UpdateAvailable: true, Reasons: []string{"Quiet for an hour"},
+		},
+		{
+			Decision: "output ON", Eligibility: "In use", Reasons: []string{"output ON", "release held"},
 			Load: "15 W", Output: "ON", Restore: previous,
 		},
 	}})
@@ -61,7 +64,7 @@ func TestWeb(t *testing.T) {
 	body := check("/", 200).Body.String()
 	for _, want := range []string{
 		`data-name="&lt;example&gt;"`, `data-eligible="true" data-update="true"`, `data-eligible="false" data-update="false"`,
-		"1 of 2 eligible", ">Eligible<", ">Ineligible<", "release held", "output ON", "15 W", "+1 more",
+		"1 of 2 eligible", ">Eligible<", ">In use<", "release held", "output ON", "15 W", "+1 more",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatal(want)

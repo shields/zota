@@ -15,6 +15,7 @@
 package zota
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,29 @@ func TestCandidateTies(t *testing.T) {
 	a.Online = false
 	if rows := j.Snapshot(&m, "observe", now).Devices; rows[0].Name != b.Name || rows[1].Decision != "offline" {
 		t.Fatal(rows)
+	}
+}
+
+func TestEligibilityLabel(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1800000000, 0)
+	d := &Observation{
+		Vendor: "Example", Model: "P", PowerSource: "Mains", Installed: 1, Target: 2,
+		Supported: true, Available: true, Online: true, Actuator: true, Restore: previous,
+		QuietSince: now, Reported: true,
+	}
+	m := Mesh{Devices: map[string]*Observation{"a": d}}
+	j := NewJournal()
+	for _, tc := range []struct{ output, label, detail string }{
+		{"ON", "In use", "output ON"}, {"OFF", "Quiet hour", "needs one quiet hour"},
+	} {
+		d.Output = tc.output
+		s := j.Snapshot(&m, "observe", now)
+		row := s.Devices[0]
+		if row.Eligibility != tc.label || row.Reasons[0] != tc.detail || s.EligibleCount() != 0 ||
+			!slices.Contains(row.Reasons, "needs one quiet hour") {
+			t.Fatal(row)
+		}
 	}
 }
 
@@ -178,7 +202,8 @@ func TestRollout(t *testing.T) {
 	d.Phase = updating
 	sensor.Phase = scheduled
 	sensor.Available = false
-	if table := status(); table.Devices[0].Decision != "updating" || table.Devices[1].Decision != scheduled {
+	if table := status(); table.Devices[0].Decision != "updating" || table.Devices[0].Eligibility != "Updating" ||
+		table.Devices[1].Decision != scheduled || table.Devices[1].Eligibility != "Scheduled" {
 		t.Fatal(table)
 	}
 	d.Phase = "idle"

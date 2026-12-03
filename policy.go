@@ -64,56 +64,61 @@ func (d Device) standbyLoad() bool {
 	return d.Watts != nil && *d.Watts >= 0 && *d.Watts <= 0.5
 }
 
-func (d Device) blockers(now time.Time, release Release, retry time.Time) []string {
-	var reasons []string
+type blocker struct {
+	label, detail string
+	timed         bool
+}
+
+func (d Device) blockers(now time.Time, release Release, retry time.Time) []blocker {
+	var reasons []blocker
 	switch {
 	case !d.Supported:
-		reasons = append(reasons, "OTA unavailable")
+		reasons = append(reasons, blocker{label: "Unsupported", detail: "OTA unavailable"})
 	case !d.Available || d.Target <= d.Installed || d.Model == "" || d.Vendor == "":
-		reasons = append(reasons, "no confirmed upgrade")
+		reasons = append(reasons, blocker{label: "Unconfirmed", detail: "no confirmed upgrade"})
 	default:
 	}
 	if !d.Online {
-		reasons = append(reasons, "offline")
+		reasons = append(reasons, blocker{label: "Offline", detail: "offline"})
 	}
 	if release.Hold != "" {
-		reasons = append(reasons, "release held")
+		reasons = append(reasons, blocker{label: "On hold", detail: "release held"})
 	}
 	if now.Before(retry) {
-		reasons = append(reasons, "device cooldown")
+		reasons = append(reasons, blocker{label: "Cooldown", detail: "device cooldown", timed: true})
 	}
 	if now.Before(release.Next()) {
-		reasons = append(reasons, "observing release")
+		reasons = append(reasons, blocker{label: "Rollout wait", detail: "observing release", timed: true})
 	}
 	if d.QuietSince.IsZero() || now.Sub(d.QuietSince) < time.Hour {
-		reasons = append(reasons, "needs one quiet hour")
+		reasons = append(reasons, blocker{label: "Quiet hour", detail: "needs one quiet hour", timed: true})
 	}
 	if d.PowerSource == battery && d.LowBattery {
-		reasons = append(reasons, "low battery")
+		reasons = append(reasons, blocker{label: "Low battery", detail: "low battery"})
 	}
 	if d.PowerSource != battery && !strings.HasPrefix(d.PowerSource, "Mains") {
-		reasons = append(reasons, "unknown power source")
+		reasons = append(reasons, blocker{label: "Power unknown", detail: "unknown power source"})
 	}
 	if d.Actuator {
 		switch d.Output {
 		case "OFF":
 			if d.Restore != previous {
-				reasons = append(reasons, "OFF requires restore previous")
+				reasons = append(reasons, blocker{label: "Restore setting", detail: "OFF requires restore previous"})
 			}
 		case "ON":
 			switch {
 			case !d.MeteredSwitch || !strings.HasPrefix(d.PowerSource, "Mains"):
-				reasons = append(reasons, "output ON")
+				reasons = append(reasons, blocker{label: "In use", detail: "output ON"})
 			case d.Restore != "on":
-				reasons = append(reasons, "ON switch requires restore ON")
+				reasons = append(reasons, blocker{label: "Restore setting", detail: "ON switch requires restore ON"})
 			case d.Watts == nil:
-				reasons = append(reasons, "standby power unknown")
+				reasons = append(reasons, blocker{label: "Load unknown", detail: "standby power unknown"})
 			case !d.standbyLoad():
-				reasons = append(reasons, "load exceeds 0.5 W")
+				reasons = append(reasons, blocker{label: "In use", detail: "load exceeds 0.5 W"})
 			default:
 			}
 		default:
-			reasons = append(reasons, "output unknown")
+			reasons = append(reasons, blocker{label: "State unknown", detail: "output unknown"})
 		}
 	}
 	return reasons
@@ -122,7 +127,7 @@ func (d Device) blockers(now time.Time, release Release, retry time.Time) []stri
 // Reason returns the first condition preventing an upgrade.
 func (d Device) Reason(now time.Time, release Release, retry time.Time) string {
 	if reasons := d.blockers(now, release, retry); len(reasons) > 0 {
-		return reasons[0]
+		return reasons[0].detail
 	}
 	return ""
 }

@@ -93,7 +93,7 @@ func meshBusy(m *Mesh) bool {
 
 type rankedDevice struct {
 	device  *Observation
-	reasons []string
+	reasons []blocker
 	tie     [sha256.Size]byte
 }
 
@@ -440,11 +440,20 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		r := j.release(d.Key())
 		retry := j.Cooldowns[d.Address]
 		reason := eligibleStatus
-		reasons := item.reasons
-		if len(reasons) > 0 {
-			reason = reasons[0]
-			if reason == "no confirmed upgrade" && d.Phase == idle && d.Installed > 0 && d.Installed == d.Target {
-				reasons[0] = "Firmware up to date"
+		label := "Eligible"
+		var reasons []string
+		if len(item.reasons) > 0 {
+			reason = item.reasons[0].detail
+			slices.SortStableFunc(item.reasons, func(a, b blocker) int {
+				return preferredFirst(!a.timed, !b.timed)
+			})
+			first := &item.reasons[0]
+			if first.detail == "no confirmed upgrade" && d.Phase == idle && d.Installed > 0 && d.Installed == d.Target {
+				*first = blocker{label: "Up to date", detail: "Firmware up to date"}
+			}
+			label = first.label
+			for _, b := range item.reasons {
+				reasons = append(reasons, b.detail)
 			}
 		}
 		next := r.Next()
@@ -468,8 +477,10 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 		switch d.Phase {
 		case updating:
 			reason = strings.TrimSpace("updating " + d.Progress)
+			label = "Updating"
 		case scheduled:
 			reason = scheduled
+			label = "Scheduled"
 		default:
 		}
 		quietSince := ""
@@ -477,7 +488,7 @@ func (j *Journal) Snapshot(m *Mesh, mode string, now time.Time) Status {
 			quietSince = d.QuietSince.UTC().Format(time.DateTime)
 		}
 		row := DeviceRow{
-			Name: d.Name, Model: d.Model, Version: firmware, Decision: reason,
+			Name: d.Name, Model: d.Model, Version: firmware, Decision: reason, Eligibility: label,
 			QuietSince: quietSince, Next: nextText, QuietCause: d.QuietCause, Reasons: reasons, Online: d.Online,
 			PowerSource: d.PowerSource, UpdateAvailable: d.Available && d.Target > d.Installed,
 		}

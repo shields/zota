@@ -29,6 +29,7 @@ limitations under the License.
       --canvas: #f6f7fb; --surface: #fff; --subtle: #f3f4f8; --hover: #f8f8fe;
       --ink: #20243c; --muted: #596075; --line: #dfe2eb; --accent: #5948ac;
       --good: #18624c; --good-bg: #e5f4ed; --wait: #805115; --wait-bg: #fcf1db;
+      --active-bg: #efecfa; --alert: #95394a; --alert-bg: #fae9ec;
       --focus: #7359ce; --hero: #292743; --hero-ink: #faf9ff; --hero-muted: #d6d3e8;
       color: var(--ink); background: var(--canvas);
     }
@@ -37,6 +38,7 @@ limitations under the License.
         --canvas: #14151e; --surface: #1b1d29; --subtle: #252735; --hover: #212332;
         --ink: #ececf5; --muted: #b2b6c9; --line: #383b4d; --accent: #c2b3ff;
         --good: #9ce4c8; --good-bg: #19382e; --wait: #f1ce93; --wait-bg: #3e3221;
+        --active-bg: #352f49; --alert: #ffb6c2; --alert-bg: #422731;
         --focus: #bbabff; --hero: #302d4c;
       }
     }
@@ -47,7 +49,7 @@ limitations under the License.
     [hidden] { display: none !important; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-    .masthead, .identity, .runtime, .hero, .queue-title, .toolbar, .filters, .search, .verdict { display: flex; align-items: center; }
+    .masthead, .identity, .runtime, .hero, .queue-title, .toolbar, .filters, .search { display: flex; align-items: center; }
     .masthead { justify-content: space-between; gap: 1rem; padding: 1.4rem 0; }
     .identity { gap: .85rem; }
     .brand { font-size: 1.45rem; font-weight: 780; letter-spacing: -.06em; }
@@ -56,9 +58,8 @@ limitations under the License.
     .runtime, .model, .column-head, .match-count, .updated, .empty, .facts dt { color: var(--muted); }
     .runtime, .updated, .score, .facts dd { font-variant-numeric: tabular-nums; }
     .hero { justify-content: space-between; gap: 2rem; padding: 1.5rem 2rem; border-radius: .9rem; color: var(--hero-ink); background: var(--hero); }
-    .mode { display: inline-flex; align-items: center; gap: .5rem; color: var(--hero-muted); font-size: .8rem; font-weight: 600; }
-    .mode::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: #b9a5ff; }
-    .mode-name::first-letter, .reason::first-letter, .checks li::first-letter { text-transform: uppercase; }
+    .mode { display: block; color: var(--hero-muted); font-size: .8rem; font-weight: 600; }
+    .mode::first-letter, .reason::first-letter, .checks li::first-letter { text-transform: uppercase; }
     h1 { margin-top: .4rem; max-width: 40ch; font-size: clamp(1.4rem, 2.5vw, 2rem); line-height: 1.15; font-weight: 630; letter-spacing: -.035em; overflow-wrap: anywhere; }
     .score { flex: none; display: grid; gap: .1rem; border-left: 1px solid #625d7a; padding-left: 2rem; }
     .score-label { font-size: .8rem; color: var(--hero-muted); }
@@ -81,7 +82,7 @@ limitations under the License.
     .search input { width: 15rem; max-width: 100%; border: 1px solid var(--line); border-radius: .48rem; padding: .46rem .65rem .46rem 2.1rem; font: inherit; font-size: .9rem; background: var(--surface); color: var(--ink); }
     .search input::placeholder { color: var(--muted); }
     .frame { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; }
-    .column-head, summary { display: grid; grid-template-columns: minmax(0, 1.15fr) 7rem minmax(0, 1fr) 1rem; gap: 1rem; align-items: center; padding-inline: 1.15rem; }
+    .column-head, summary { display: grid; grid-template-columns: minmax(0, 1.15fr) 8rem minmax(0, 1fr) 1rem; gap: 1rem; align-items: center; padding-inline: 1.15rem; }
     .column-head { padding-block: .57rem; font-size: .78rem; font-weight: 600; }
     details { border-top: 1px solid var(--line); }
     details:last-child { border-radius: 0 0 .75rem .75rem; }
@@ -94,9 +95,10 @@ limitations under the License.
     .device-name, .model { display: block; overflow-wrap: anywhere; }
     .device-name { font-size: .95rem; font-weight: 620; }
     .model { font-size: .78rem; margin-top: .1rem; }
-    .verdict { justify-self: start; gap: .4rem; border-radius: 2rem; background: var(--subtle); color: var(--muted); padding: .17rem .58rem; font-size: .76rem; font-weight: 620; }
-    .verdict::before { content: ""; width: .38rem; height: .38rem; border-radius: 50%; background: currentColor; }
-    [data-update="true"] .verdict { color: var(--wait); background: var(--wait-bg); }
+    .verdict { justify-self: start; border-radius: 2rem; background: var(--subtle); color: var(--muted); padding: .17rem .58rem; font-size: .76rem; font-weight: 620; }
+    .verdict:is([data-state="Quiet hour"], [data-state="Cooldown"], [data-state="Rollout wait"]) { color: var(--wait); background: var(--wait-bg); }
+    .verdict:is([data-state="In use"], [data-state="Updating"], [data-state="Scheduled"]) { color: var(--accent); background: var(--active-bg); }
+    .verdict:is([data-state="On hold"], [data-state="Low battery"], [data-state="Restore setting"]) { color: var(--alert); background: var(--alert-bg); }
     [data-eligible="true"] .verdict { color: var(--good); background: var(--good-bg); }
     .reason { font-size: .9rem; overflow-wrap: anywhere; }
     .more { color: var(--muted); white-space: nowrap; font-size: .75rem; margin-left: .35rem; }
@@ -111,7 +113,7 @@ limitations under the License.
     @media (max-width: 48rem) {
       .detail-body { grid-template-columns: 1fr 1fr; }
       .detail-body > :first-child { grid-column: 1 / -1; }
-      .column-head, summary { grid-template-columns: minmax(0, 1fr) 6rem minmax(0, .9fr) .75rem; gap: .65rem; }
+      .column-head, summary { grid-template-columns: minmax(0, 1fr) 7rem minmax(0, .9fr) .75rem; gap: .65rem; }
       .hero { padding: 1.15rem 1.25rem; }
       .score { padding-left: 1.15rem; }
     }
@@ -228,7 +230,7 @@ limitations under the License.
     <div class="runtime">Uptime {{.Uptime}}</div>
   </header>
   <div class="hero">
-    <div><span class="mode"><span class="mode-name">{{.Mode}} mode</span></span><h1>{{.Decision}}</h1></div>
+    <div><span class="mode">{{.Mode}} mode</span><h1>{{.Decision}}</h1></div>
     <div class="score">
       <span class="sr-only">{{.EligibleCount}} of {{len .Devices}} eligible</span>
       <span aria-hidden="true" class="score-label">Eligible now</span>
@@ -250,7 +252,7 @@ limitations under the License.
     <details data-name="{{.Name}}" data-model="{{.Model}}" data-eligible="{{eq .Decision "eligible"}}" data-update="{{.UpdateAvailable}}">
       <summary>
         <span><strong class="device-name">{{.Name}}</strong><span class="model">{{.Model}}</span></span>
-        <span class="verdict">{{if eq .Decision "eligible"}}Eligible{{else}}Ineligible{{end}}</span>
+        <span class="verdict" data-state="{{.Eligibility}}">{{or .Eligibility .Decision}}</span>
         <span class="reason">{{if .Reasons}}{{index .Reasons 0}}{{if gt (len .Reasons) 1}} <span class="more">+{{len (slice .Reasons 1)}} more</span>{{end}}{{else}}{{.Decision}}{{end}}</span>
       </summary>
       <div class="detail-body">

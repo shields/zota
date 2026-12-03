@@ -62,7 +62,7 @@ func TestStandbySwitch(t *testing.T) {
 		}
 	}
 	if row.Output != "ON" || row.Load != "12 W" || row.Restore != "on" || row.Next == "" ||
-		row.QuietCause != "Standby load changed" || row.UpdateAvailable {
+		row.QuietCause != "Standby load changed" || row.UpdateAvailable || row.Eligibility != "Up to date" {
 		t.Fatal(row)
 	}
 	send(d.Name, `{"update":{"state":"available","installed_version":1,"latest_version":2}}`)
@@ -83,7 +83,7 @@ func TestStandbySwitch(t *testing.T) {
 	now = now.Add(time.Hour)
 	send(d.Name, `{"power":0.4}`)
 	if top := j.Snapshot(&m, "observe", now).Devices[0]; !top.UpdateAvailable ||
-		top.Decision != eligibleStatus || top.Load != "0.4 W" {
+		top.Decision != eligibleStatus || top.Eligibility != "Eligible" || top.Load != "0.4 W" {
 		t.Fatal(top)
 	}
 	manual := NewJournal()

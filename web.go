@@ -33,10 +33,10 @@ var page = template.Must(template.ParseFS(assets, "status.html"))
 
 // DeviceRow describes the current decision for a device.
 type DeviceRow struct {
-	Name, Model, Version, Decision, QuietSince, Next string
-	QuietCause, PowerSource, Output, Restore, Load   string
-	Online, UpdateAvailable                          bool
-	Reasons                                          []string
+	Name, Model, Version, Decision, Eligibility, QuietSince, Next string
+	QuietCause, PowerSource, Output, Restore, Load                string
+	Online, UpdateAvailable                                       bool
+	Reasons                                                       []string
 }
 
 // Status is an immutable snapshot for HTTP readers.
