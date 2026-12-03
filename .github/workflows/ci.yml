@@ -51,3 +51,37 @@ jobs:
       - run: make actions-lock-install actions-lock-verify
         env:
           GH_TOKEN: ${{ github.token }}
+  publish:
+    name: Publish image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, actions-lock]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # Each tested main revision publishes a GitCalVer image to GHCR.
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: version
+        uses: gitcalver/sh@v20261128.2
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested revision
+        env:
+          KO_DOCKER_REPO: ghcr.io/${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          go tool -modfile=tools/image/go.mod ko build --bare --tags "$VERSION" \
+            --platform=linux/amd64,linux/arm64 \
+            --image-label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            ./cmd/zota
