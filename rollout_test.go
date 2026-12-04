@@ -76,14 +76,30 @@ func TestEligibilityLabel(t *testing.T) {
 	}
 	m := Mesh{Devices: map[string]*Observation{"a": d}}
 	j := NewJournal()
-	for _, tc := range []struct{ output, label, detail string }{
-		{"ON", "In use", "output ON"}, {"OFF", "Quiet hour", "needs one quiet hour"},
+	for _, tc := range []struct {
+		output  string
+		metered bool
+		watts   *float64
+		label   string
+		reasons []string
+	}{
+		{"ON", false, new(3.2), "In use", []string{"output ON", "needs one quiet hour"}},
+		{"OFF", false, new(3.2), "Quiet hour", []string{"needs one quiet hour"}},
+		{
+			"ON", true, new(3.2), "In use",
+			[]string{"load exceeds 0.5 W", "ON switch requires restore ON", "needs one quiet hour"},
+		},
+		{
+			"ON", true, nil, "Load unknown",
+			[]string{"standby power unknown", "ON switch requires restore ON", "needs one quiet hour"},
+		},
 	} {
 		d.Output = tc.output
+		d.MeteredSwitch = tc.metered
+		d.Watts = tc.watts
 		s := j.Snapshot(&m, "observe", now)
 		row := s.Devices[0]
-		if row.Eligibility != tc.label || row.Reasons[0] != tc.detail || s.EligibleCount() != 0 ||
-			!slices.Contains(row.Reasons, "needs one quiet hour") {
+		if row.Eligibility != tc.label || !slices.Equal(row.Reasons, tc.reasons) || s.EligibleCount() != 0 {
 			t.Fatal(row)
 		}
 	}

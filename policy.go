@@ -106,16 +106,19 @@ func (d Device) blockers(now time.Time, release Release, retry time.Time) []bloc
 				reasons = append(reasons, blocker{label: "Restore setting", detail: "OFF requires restore previous"})
 			}
 		case "ON":
-			switch {
-			case !d.MeteredSwitch || !strings.HasPrefix(d.PowerSource, "Mains"):
+			if !d.MeteredSwitch || !strings.HasPrefix(d.PowerSource, "Mains") {
 				reasons = append(reasons, blocker{label: "In use", detail: "output ON"})
-			case d.Restore != "on":
-				reasons = append(reasons, blocker{label: "Restore setting", detail: "ON switch requires restore ON"})
-			case d.Watts == nil:
-				reasons = append(reasons, blocker{label: "Load unknown", detail: "standby power unknown"})
-			case !d.standbyLoad():
-				reasons = append(reasons, blocker{label: "In use", detail: "load exceeds 0.5 W"})
-			default:
+			} else {
+				switch {
+				case d.Watts == nil:
+					reasons = append(reasons, blocker{label: "Load unknown", detail: "standby power unknown"})
+				case !d.standbyLoad():
+					reasons = append(reasons, blocker{label: "In use", detail: "load exceeds 0.5 W"})
+				default:
+				}
+				if d.Restore != "on" {
+					reasons = append(reasons, blocker{label: "Restore setting", detail: "ON switch requires restore ON"})
+				}
 			}
 		default:
 			reasons = append(reasons, blocker{label: "State unknown", detail: "output unknown"})
