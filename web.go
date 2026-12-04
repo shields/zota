@@ -34,18 +34,31 @@ var page = template.Must(template.ParseFS(assets, "status.html"))
 // DeviceRow describes the current decision for a device.
 type DeviceRow struct {
 	Name, Model, Version, Decision, Eligibility, QuietSince, Next string
-	QuietCause, PowerSource, Output, Restore, Load                string
+	QuietCause, PowerSource, Output, Restore, Load, Last          string
 	Online, UpdateAvailable                                       bool
 	Reasons                                                       []string
 }
 
+// HoldRow names a held release by the key that resumes it.
+type HoldRow struct{ Key, Reason string }
+
+// ReleaseRow summarizes the rollout of one firmware version.
+type ReleaseRow struct{ Name, Progress, Outlook string }
+
+// HistoryRow describes one recorded action.
+type HistoryRow struct{ At, Device, Text, Kind string }
+
 // Status is an immutable snapshot for HTTP readers.
 type Status struct {
-	Mode, Decision, Attempt, Updated, Version string
-	Ready                                     bool
-	Devices                                   []DeviceRow
-	Holds                                     []string
-	Uptime                                    time.Duration
+	Mode, Decision, Detail, Attempt, Updated, Version string
+	Ready                                             bool
+	Waiting, Queue                                    []string
+	WaitingMore, QueueMore                            int
+	Devices                                           []DeviceRow
+	Holds                                             []HoldRow
+	Releases                                          []ReleaseRow
+	History, Older                                    []HistoryRow
+	Uptime                                            time.Duration
 }
 
 // Web serves the latest snapshot and signals connected browsers on changes.
@@ -128,6 +141,9 @@ func (w *Web) metrics(rw http.ResponseWriter, _ *http.Request) {
 	}
 }
 
+// Event streams end a line at CR, LF or CRLF, so each one needs its own data prefix.
+var eventLines = strings.NewReplacer("\r\n", "\ndata: ", "\r", "\ndata: ", "\n", "\ndata: ")
+
 func (w *Web) events(rw http.ResponseWriter, r *http.Request) { w.stream(rw, r, page) }
 
 func (w *Web) stream(rw http.ResponseWriter, r *http.Request, view *template.Template) {
@@ -140,7 +156,7 @@ func (w *Web) stream(rw http.ResponseWriter, r *http.Request, view *template.Tem
 			http.Error(rw, "Status unavailable", http.StatusInternalServerError)
 			return
 		}
-		if _, err := rw.Write([]byte("data: " + strings.ReplaceAll(b.String(), "\n", "\ndata: ") + "\n\n")); err != nil {
+		if _, err := rw.Write([]byte("data: " + eventLines.Replace(b.String()) + "\n\n")); err != nil {
 			return
 		}
 		if err := http.NewResponseController(rw).Flush(); err != nil {

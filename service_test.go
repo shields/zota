@@ -128,6 +128,12 @@ func TestService(t *testing.T) {
 	if checkpoint.Topic != stateTopic || b.sent[n-1].Topic != root+otaPath+"update" {
 		t.Fatal("unsafe ordering")
 	}
+	send(root+responses+"update", `{"transaction":"`+s.Journal.Active.Transaction+`","status":"error","error":"no route"}`,
+		false)
+	if last := s.Journal.History[len(s.Journal.History)-1]; s.Journal.Active != nil || last.Kind != deferred ||
+		last.Text != "Zigbee2MQTT refused the update request (no route); retrying after 7 days" {
+		t.Fatal(last)
+	}
 	s, err = Start(ctx, b, web, "apply", "other")
 	if err != nil {
 		t.Fatal(err)

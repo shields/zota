@@ -52,13 +52,15 @@ func (r *Release) Verify(address string, now time.Time) {
 	}
 }
 
-// Next permits shorter waits as more distinct devices recover.
-func (r *Release) Next() time.Time {
+func pause(recovered int) time.Duration {
 	delays := [...]time.Duration{
 		0, 24 * time.Hour, 12 * time.Hour, 6 * time.Hour, 3 * time.Hour, 90 * time.Minute, time.Hour,
 	}
-	return r.Last.Add(delays[min(len(r.Recovered), len(delays)-1)])
+	return delays[min(recovered, len(delays)-1)]
 }
+
+// Next permits shorter waits as more distinct devices recover.
+func (r *Release) Next() time.Time { return r.Last.Add(pause(len(r.Recovered))) }
 
 func (d Device) standbyLoad() bool {
 	return d.Watts != nil && *d.Watts >= 0 && *d.Watts <= 0.5
@@ -66,8 +68,10 @@ func (d Device) standbyLoad() bool {
 
 type blocker struct {
 	label, detail string
-	timed         bool
+	until         time.Time
 }
+
+func (b blocker) timed() bool { return !b.until.IsZero() }
 
 func (d Device) blockers(now time.Time, release Release, retry time.Time) []blocker {
 	var reasons []blocker
@@ -85,13 +89,15 @@ func (d Device) blockers(now time.Time, release Release, retry time.Time) []bloc
 		reasons = append(reasons, blocker{label: "On hold", detail: "release held"})
 	}
 	if now.Before(retry) {
-		reasons = append(reasons, blocker{label: "Cooldown", detail: "device cooldown", timed: true})
+		reasons = append(reasons, blocker{label: "Cooldown", detail: "device cooldown", until: retry})
 	}
-	if now.Before(release.Next()) {
-		reasons = append(reasons, blocker{label: "Rollout wait", detail: "observing release", timed: true})
+	if next := release.Next(); now.Before(next) {
+		reasons = append(reasons, blocker{label: "Rollout wait", detail: "observing release", until: next})
 	}
 	if d.QuietSince.IsZero() || now.Sub(d.QuietSince) < time.Hour {
-		reasons = append(reasons, blocker{label: "Quiet hour", detail: "needs one quiet hour", timed: true})
+		reasons = append(reasons, blocker{
+			label: "Quiet hour", detail: "needs one quiet hour", until: d.QuietSince.Add(time.Hour),
+		})
 	}
 	if d.PowerSource == battery && d.LowBattery {
 		reasons = append(reasons, blocker{label: "Low battery", detail: "low battery"})

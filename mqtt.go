@@ -107,7 +107,11 @@ func (c Config) clientConfig(ctx context.Context, incoming chan<- Packet) (autop
 // Run restores subscriptions and observation history on each connection.
 func Run(ctx context.Context, w *Web, c Config) error {
 	for ctx.Err() == nil {
-		w.Set(Status{Mode: c.Mode, Decision: "Connecting to MQTT", Updated: time.Now().UTC().Format(time.DateTime)})
+		w.Set(Status{
+			Mode: c.Mode, Decision: "Connecting to MQTT", Updated: time.Now().UTC().Format(time.DateTime),
+			Detail: "Zota has no broker connection, so it sees no devices and starts nothing. Every device needs a " +
+				"new quiet hour once it reconnects.",
+		})
 		err := session(ctx, w, c)
 		if !errors.Is(err, errLost) {
 			return err

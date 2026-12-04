@@ -50,21 +50,34 @@ func TestWeb(t *testing.T) {
 	check("/healthz", 200)
 	check("/readyz", 503)
 	check("/missing", 404)
-	w.Set(Status{Mode: "observe", Ready: true, Devices: []DeviceRow{
-		{
-			Name: "<example>", Decision: eligibleStatus, Eligibility: "Eligible",
-			UpdateAvailable: true, Reasons: []string{"Quiet for an hour"},
+	w.Set(Status{
+		Mode: "observe", Ready: true, Detail: "<why>", Waiting: []string{"silent"}, WaitingMore: 2,
+		Queue: []string{"first"}, QueueMore: 3, Holds: []HoldRow{{"key", "mismatch"}},
+		Releases: []ReleaseRow{{"Example P", "1 verified", "Observing"}},
+		History:  []HistoryRow{{"2026-12-04 08:00", "prism", "Verified", verified}},
+		Older:    []HistoryRow{{At: "2026-12-03 08:00", Text: "Resumed"}},
+		Devices: []DeviceRow{
+			{
+				Name: "<example>", Decision: eligibleStatus, Eligibility: "Eligible", Next: "09:00 UTC", Last: "Scheduled",
+				UpdateAvailable: true, Reasons: []string{"Quiet for an hour"},
+			},
+			{
+				Decision: "output ON", Eligibility: "In use", Reasons: []string{"output ON", "release held"},
+				Load: "15 W", Output: "ON", Restore: previous,
+			},
 		},
-		{
-			Decision: "output ON", Eligibility: "In use", Reasons: []string{"output ON", "release held"},
-			Load: "15 W", Output: "ON", Restore: previous,
-		},
-	}})
+	})
 	check("/readyz", 200)
 	body := check("/", 200).Body.String()
 	for _, want := range []string{
 		`data-name="&lt;example&gt;"`, `data-eligible="true" data-update="true"`, `data-eligible="false" data-update="false"`,
 		"Version 20261203.1", "1 of 2 eligible", ">Eligible<", ">In use<", "release held", "output ON", "15 W", "+1 more",
+		`<p class="detail">&lt;why&gt;</p>`, "<li>silent</li></ul><small>and 2 more",
+		"<li>first</li></ol><small>and 3 more. One",
+		"<code>key</code> · mismatch", "<strong>Example P</strong> · 1 verified<br>Observing",
+		`<li data-kind="verified"><time>2026-12-04 08:00</time><span><strong>prism</strong> · Verified</span></li>`,
+		`Earlier activity (1)</summary><ol class="history"><li data-kind=""><time>2026-12-03 08:00</time><span>Resumed<`,
+		"<dd>09:00 UTC</dd>", "<dt>Last action</dt><dd>Scheduled</dd>",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatal(want)
@@ -79,7 +92,14 @@ func TestWeb(t *testing.T) {
 		!strings.Contains(rw.Body.String(), "Version 20261203.1") {
 		t.Fatal(rw.Body)
 	}
-	w.Set(Status{Attempt: "fixture", Holds: []string{"held"}, Devices: []DeviceRow{{Decision: "eligible"}}})
+	w.Set(Status{Detail: "one\rtwo\r\nthree\nfour"})
+	rw = httptest.NewRecorder()
+	h.ServeHTTP(rw, req)
+	if body := rw.Body.String(); strings.ContainsRune(body, '\r') ||
+		!strings.Contains(body, "one\ndata: two\ndata: three\ndata: four") {
+		t.Fatal(body)
+	}
+	w.Set(Status{Attempt: "fixture", Holds: []HoldRow{{Key: "held"}}, Devices: []DeviceRow{{Decision: "eligible"}}})
 	metrics := check("/metrics", 200).Body.String()
 	for _, metric := range []string{"zota_eligible_devices 1", "zota_active_attempt 1", "zota_held_releases 1"} {
 		if !strings.Contains(metrics, "\n"+metric+"\n") {

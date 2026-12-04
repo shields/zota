@@ -15,6 +15,7 @@
 package zota
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -42,8 +43,8 @@ func TestCandidateTies(t *testing.T) {
 		if j.candidate(&m, now.Add(time.Second)) != first {
 			t.Fatal("rename changed selection")
 		}
-		snapshot := j.Snapshot(&m, "observe", now)
-		if snapshot.Devices[0].Name != first.Name || snapshot.Decision != "Next device: "+first.Name {
+		snapshot := j.Snapshot(&m, View{Mode: "observe", Synced: true}, now)
+		if snapshot.Devices[0].Name != first.Name || snapshot.Decision != "Observe mode: "+first.Name+" would be next" {
 			t.Fatal(snapshot)
 		}
 		selected[first.Address] = true
@@ -61,7 +62,8 @@ func TestCandidateTies(t *testing.T) {
 		t.Fatal("older use lost priority")
 	}
 	a.Online = false
-	if rows := j.Snapshot(&m, "observe", now).Devices; rows[0].Name != b.Name || rows[1].Decision != "offline" {
+	rows := j.Snapshot(&m, View{Mode: "observe", Synced: true}, now).Devices
+	if rows[0].Name != b.Name || rows[1].Decision != "offline" {
 		t.Fatal(rows)
 	}
 }
@@ -76,6 +78,7 @@ func TestEligibilityLabel(t *testing.T) {
 	}
 	m := Mesh{Devices: map[string]*Observation{"a": d}}
 	j := NewJournal()
+	quiet := "needs one quiet hour until 09:00 UTC (in 1 h)"
 	for _, tc := range []struct {
 		output  string
 		metered bool
@@ -83,21 +86,15 @@ func TestEligibilityLabel(t *testing.T) {
 		label   string
 		reasons []string
 	}{
-		{"ON", false, new(3.2), "In use", []string{"output ON", "needs one quiet hour"}},
-		{"OFF", false, new(3.2), "Quiet hour", []string{"needs one quiet hour"}},
-		{
-			"ON", true, new(3.2), "In use",
-			[]string{"load exceeds 0.5 W", "ON switch requires restore ON", "needs one quiet hour"},
-		},
-		{
-			"ON", true, nil, "Load unknown",
-			[]string{"standby power unknown", "ON switch requires restore ON", "needs one quiet hour"},
-		},
+		{"ON", false, new(3.2), "In use", []string{"output ON", quiet}},
+		{"OFF", false, new(3.2), "Quiet hour", []string{quiet}},
+		{"ON", true, new(3.2), "In use", []string{"load exceeds 0.5 W", "ON switch requires restore ON", quiet}},
+		{"ON", true, nil, "Load unknown", []string{"standby power unknown", "ON switch requires restore ON", quiet}},
 	} {
 		d.Output = tc.output
 		d.MeteredSwitch = tc.metered
 		d.Watts = tc.watts
-		s := j.Snapshot(&m, "observe", now)
+		s := j.Snapshot(&m, View{Mode: "observe", Synced: true}, now)
 		row := s.Devices[0]
 		if row.Eligibility != tc.label || !slices.Equal(row.Reasons, tc.reasons) || s.EligibleCount() != 0 {
 			t.Fatal(row)
@@ -111,7 +108,8 @@ func TestRollout(t *testing.T) {
 	j := NewJournal()
 	var m Mesh
 	tick := func() *Request { return j.Tick(&m, now, "id") }
-	status := func() Status { return j.Snapshot(&m, "observe", now) }
+	status := func() Status { return j.Snapshot(&m, View{Mode: "observe", Synced: true}, now) }
+	command := func(topic string, fields map[string]any) { j.UserCommand(&m, topic, fields, now) }
 	if tick() != nil || status().Ready {
 		t.Fatal("started before inventory")
 	}
@@ -132,7 +130,7 @@ func TestRollout(t *testing.T) {
 	sensor.Model = "W"
 	m.Devices["b"] = &sensor
 	sensor.Reported = false
-	if tick() != nil || !strings.Contains(status().Decision, "device reports") {
+	if tick() != nil || status().Decision != "Waiting for prism to report" {
 		t.Fatal("incomplete snapshot")
 	}
 	sensor.Reported = true
@@ -142,11 +140,11 @@ func TestRollout(t *testing.T) {
 	if tick().Topic != "a/get" || status().Attempt == "" {
 		t.Fatal(j)
 	}
-	j.UserCommand(&m, "exhibit/set", map[string]any{"color_temp": float64(270)})
+	command("exhibit/set", map[string]any{"color_temp": float64(270)})
 	if j.Active == nil {
 		t.Fatal("temperature fade canceled preflight")
 	}
-	j.UserCommand(&m, "exhibit/1/set", map[string]any{})
+	command("exhibit/1/set", map[string]any{})
 	if j.Active != nil {
 		t.Fatal("stale preflight")
 	}
@@ -177,13 +175,13 @@ func TestRollout(t *testing.T) {
 	if j.Report(&m, d, *d, restoreReport, now).Topic != otaPath+"update" {
 		t.Fatal(j)
 	}
-	j.UserCommand(&m, "irrelevant", nil)
-	j.UserCommand(&m, "b/set", nil)
-	j.UserCommand(&m, "a/set/brightness", nil)
+	command("irrelevant", nil)
+	command("b/set", nil)
+	command("a/set/brightness", nil)
 	if !j.Active.Uncertain {
 		t.Fatal(j)
 	}
-	j.UserCommand(&m, "exhibit/set", map[string]any{"state": "ON"})
+	command("exhibit/set", map[string]any{"state": "ON"})
 	if j.Active.Expected != "ON" || j.Active.Uncertain {
 		t.Fatal(j)
 	}
@@ -218,8 +216,8 @@ func TestRollout(t *testing.T) {
 	d.Phase = updating
 	sensor.Phase = scheduled
 	sensor.Available = false
-	if table := status(); table.Devices[0].Decision != "updating" || table.Devices[0].Eligibility != "Updating" ||
-		table.Devices[1].Decision != scheduled || table.Devices[1].Eligibility != "Scheduled" {
+	if table := status(); table.Devices[1].Decision != "updating" || table.Devices[1].Eligibility != "Updating" ||
+		table.Devices[0].Decision != scheduled || table.Devices[0].Eligibility != "Scheduled" {
 		t.Fatal(table)
 	}
 	d.Phase = "idle"
@@ -259,6 +257,230 @@ func TestRollout(t *testing.T) {
 	}
 }
 
+func assertRecorded(t *testing.T, s Status, wants ...string) {
+	t.Helper()
+	events := make([]string, 0, historyLimit)
+	for _, row := range slices.Concat(s.History, s.Older) {
+		events = append(events, row.Kind+"|"+row.Text)
+	}
+	for _, want := range wants {
+		if !slices.Contains(events, want) {
+			t.Fatal(events)
+		}
+	}
+}
+
+func TestSpans(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	for d, want := range map[time.Duration]string{
+		20 * time.Second: "under a minute", 5 * time.Minute: "5 min", 2 * time.Hour: "2 h",
+		90 * time.Minute: "1 h 30 min", 72 * time.Hour: "3 d", 50 * time.Hour: "2 d 2 h",
+	} {
+		if got := span(d); got != want {
+			t.Fatal(got)
+		}
+	}
+	if got := when(now, now.Add(-26*time.Hour)); got != "2026-12-03 06:00 UTC (26 h ago)" {
+		t.Fatal(got)
+	}
+}
+
+type outlookFixture struct {
+	t    *testing.T
+	now  time.Time
+	j    Journal
+	m    Mesh
+	view View
+	a, b *Observation
+}
+
+func newOutlookFixture(t *testing.T) *outlookFixture {
+	t.Helper()
+	f := &outlookFixture{
+		t: t, now: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC), j: NewJournal(), view: View{Mode: applyMode, Synced: true},
+		m: Mesh{Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{}},
+	}
+	f.a, f.b = f.add("a", "Mains"), f.add("b", battery)
+	return f
+}
+
+func (f *outlookFixture) add(addr, power string) *Observation {
+	d := &Observation{
+		Name: "n" + addr, Address: addr, Vendor: "Example", Model: "P", PowerSource: power, Installed: 1, Target: 2,
+		Supported: true, Online: true, Available: true, Actuator: power != battery, Output: "OFF", Restore: previous,
+		QuietSince: f.now.Add(-2 * time.Hour), Phase: available, Reported: true,
+	}
+	f.m.Devices[addr] = d
+	return d
+}
+
+func (f *outlookFixture) status() Status { return f.j.Snapshot(&f.m, f.view, f.now) }
+
+func (f *outlookFixture) expect(headline, detail string) Status {
+	f.t.Helper()
+	s := f.status()
+	if s.Decision != headline || !strings.Contains(s.Detail, detail) {
+		f.t.Fatal(s.Decision, " · ", s.Detail)
+	}
+	return s
+}
+
+func TestActiveOutlook(t *testing.T) {
+	t.Parallel()
+	f := newOutlookFixture(t)
+	j, m, a, now := &f.j, &f.m, f.a, f.now
+	if s := j.Snapshot(m, View{Mode: applyMode}, now); s.Ready || s.Decision != "Restoring the saved checkpoint" {
+		t.Fatal(s)
+	}
+	s := f.expect("Starting na", "within a second")
+	if !slices.Equal(s.Queue, []string{
+		"na · firmware 1 → 2", "nb · firmware 1 → 2 · at least 24 h after na is verified",
+	}) ||
+		!slices.Equal(s.Devices[1].Reasons, []string{
+			"In line behind 1 eligible device", "Starts at least 24 h after na is verified",
+			"Update available · quiet for at least 1h",
+		}) || s.Devices[0].Reasons[0] != "Next in line: starting within a second" ||
+		s.Releases[0] != (ReleaseRow{
+			"Example P · firmware 2", "0 verified · 2 pending",
+			"2 devices eligible now. The pauses between its devices add up to at least 24 h.",
+		}) {
+		t.Fatal(s)
+	}
+
+	for _, tc := range []struct {
+		address, stage, headline, detail string
+		foreign, uncertain               bool
+	}{
+		{"a", checking, "Checking na before its update", "passed at 07:01 UTC (59 min ago); Zota acts at", false, false},
+		{"a", sent, "Waiting for Zigbee2MQTT to install firmware 2 on na", "2026-12-06 07:00 UTC (in 47 h)", false, false},
+		{"b", sent, "Waiting for Zigbee2MQTT to schedule firmware 2 on nb", "holds the release", false, false},
+		{"b", scheduled, "Waiting for nb to collect its update", "retries nb after 7 days", false, false},
+		{"b", canceling, "Canceling the unused schedule for nb", "schedule at 08:00 UTC", false, false},
+		{"a", recovering, "Verifying na after its update", "explicit ON or OFF command", false, true},
+		{"b", recovering, "Verifying nb after its update", "a fresh report from nb. If", false, true},
+		{"a", updating, "Updating na 42.0%", "started outside Zota", true, false},
+		{"a", updating, "Updating na 42.0%", "hours. Zota then verifies", false, false},
+		{"gone", updating, "gone left the inventory during its update", "it is still missing by", false, false},
+	} {
+		a.Progress = "42.0%"
+		j.Active = &Attempt{
+			Address: tc.address, Release: a.Key(), Stage: tc.stage, Target: 2, Since: now.Add(-time.Hour), ReadAt: now,
+			Owned: !tc.foreign, Uncertain: tc.uncertain,
+		}
+		f.expect(tc.headline, tc.detail)
+		s = f.expect(tc.headline, "one device at a time")
+		if row := s.Devices[0]; tc.address != "gone" && (row.Name != "n"+tc.address || row.Decision != tc.stage ||
+			row.Eligibility != stageLabels[tc.stage] || row.Reasons[0] != tc.headline || s.EligibleCount() != 1 ||
+			!strings.HasSuffix(s.Queue[0], "at least 24 h after "+row.Name+" is verified") ||
+			!strings.HasPrefix(s.Releases[0].Outlook, row.Name+" is in progress. 1 device eligible now. The pauses ")) {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestIdleOutlook(t *testing.T) {
+	t.Parallel()
+	f := newOutlookFixture(t)
+	m, a, b, now := &f.m, f.a, f.b, f.now
+	a.Phase, a.Available, a.Progress = updating, false, "42.0%"
+	s := f.expect("Waiting for na's update", "No time can be predicted")
+	if s.Waiting[0] != "na · updating 42.0%, not tracked by Zota" || s.Devices[0].Eligibility != "Updating" {
+		t.Fatal(s)
+	}
+	a.Phase, b.Reported, b.Online = scheduled, false, false
+	s = f.expect("Waiting for 2 devices", "has not seen. Zigbee2MQTT")
+	if !slices.Equal(s.Waiting, []string{
+		"na · has a scheduled update that Zota is not tracking",
+		"nb · has not reported on this connection, and is offline or unconfirmed",
+	}) || s.Devices[0].Reasons[0] != "scheduled · every other update waits until it finishes" ||
+		s.Devices[1].Eligibility != "No report" {
+		t.Fatal(s)
+	}
+	a.Phase, a.Available = available, true
+	for i := range 8 {
+		f.add(fmt.Sprint("c", i), battery).Reported = false
+	}
+	f.view.Mode = "observe"
+	s = f.expect("Waiting for 9 devices to report", "blocks every update. This instance is in observe mode")
+	if len(s.Waiting) != 8 || s.WaitingMore != 1 || s.Devices[9].Name != "na" {
+		t.Fatal(s)
+	}
+	f.view.Mode = applyMode
+	for i := range 8 {
+		delete(m.Devices, fmt.Sprint("c", i))
+	}
+
+	b.Reported, b.Online = true, true
+	a.QuietSince, b.QuietSince = now.Add(-30*time.Minute), now.Add(-10*time.Minute)
+	s = f.expect("Next update no earlier than 08:30 UTC (in 30 min)", "na is the first device")
+	row := s.Devices[0]
+	if row.Next != "08:30 UTC (in 30 min)" || row.Reasons[0] != "needs one quiet hour until "+row.Next {
+		t.Fatal(s)
+	}
+	a.Online, b.Online = false, false
+	f.expect("No device can be updated yet", "Updates are available for 2 devices, but each is blocked by "+
+		"something Zota cannot time: Offline (2).")
+	a.Available, b.Available = false, false
+	f.expect("No updates available", "newer than what it runs")
+}
+
+func TestHistory(t *testing.T) {
+	t.Parallel()
+	f := newOutlookFixture(t)
+	j, m, b := &f.j, &f.m, f.b
+	delete(m.Devices, "a")
+	if j.Tick(m, f.now, "tx").Topic != otaPath+"schedule" {
+		t.Fatal(j)
+	}
+	j.Response("schedule", "ok", "tx", f.now)
+	b.Phase, b.Available = scheduled, false
+	f.now = f.now.Add(patience)
+	for range 2 {
+		if j.Tick(m, f.now, "tx").Topic != otaPath+"unschedule" {
+			t.Fatal(j)
+		}
+		f.now = f.now.Add(time.Hour)
+	}
+	j.Response("unschedule", "ok", "tx", f.now)
+	assertRecorded(t, f.status(),
+		"|Asked Zigbee2MQTT to schedule firmware 2", "|Schedule accepted; waiting for the device to check in",
+		"|Schedule unused for 48 hours; asked Zigbee2MQTT to cancel it (2 times)",
+		"deferred|Unused schedule canceled; retrying after 7 days")
+	if len(j.History) != 4 || !j.History[3].At.Equal(f.now) || j.Active != nil {
+		t.Fatal(j.History)
+	}
+}
+
+func TestRecords(t *testing.T) {
+	t.Parallel()
+	f := newOutlookFixture(t)
+	j, a, now := &f.j, f.a, f.now
+	j.Releases[a.Key()] = &Release{Hold: "a: expected ON, observed OFF"}
+	s := f.status()
+	if s.Holds[0] != (HoldRow{a.Key(), "na: expected ON, observed OFF"}) || s.Releases[0].Outlook !=
+		"Held for review: na: expected ON, observed OFF. Nothing on this firmware starts until an operator resumes it." {
+		t.Fatal(s)
+	}
+	j.Releases[a.Key()] = &Release{Recovered: map[string]bool{"z": true}, Last: now}
+	release := f.status().Releases[0]
+	if release.Progress != "1 verified · 2 pending" || release.Outlook != "Observing the last verified upgrade until "+
+		"2026-12-05 08:00 UTC (in 24 h). The pauses between its devices add up to at least 36 h." {
+		t.Fatal(release)
+	}
+	for i := range historyLimit + 10 {
+		j.note(now, "a", "", fmt.Sprint("event ", i))
+	}
+	j.note(now, "b", "", "other")
+	j.note(now, "a", "", fmt.Sprint("event ", historyLimit+9))
+	s = f.status()
+	if len(j.History) != historyLimit || len(s.History) != 8 || len(s.Older) != historyLimit-8 ||
+		s.History[0] != (HistoryRow{At: "2026-12-04 08:00", Device: "na", Text: "event 49 (2 times)"}) ||
+		s.Devices[0].Last != "2026-12-04 08:00 · event 49 (2 times)" || s.Devices[1].Last != "2026-12-04 08:00 · other" {
+		t.Fatal(s)
+	}
+}
+
 func TestRecoveryFailures(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -271,7 +493,7 @@ func TestRecoveryFailures(t *testing.T) {
 	d.RestoreProperty = "power_on_behavior"
 	d.Restore = previous
 	report := ReportEvent{Fields: map[string]any{"state": "OFF", d.RestoreProperty: previous}}
-	j.UserCommand(&m, "x/set", nil)
+	j.UserCommand(&m, "x/set", nil, now)
 	j.Response("schedule", "ok", "unknown", now)
 	stale := func(stage string) {
 		j.Active = &Attempt{Address: "x", Release: "firmware", Stage: stage, Owned: true, Since: now.Add(-49 * time.Hour)}
@@ -352,7 +574,7 @@ func TestRecoveryFailures(t *testing.T) {
 	if !strings.Contains(j.Releases["firmware"].Hold, "restore") {
 		t.Fatal(j)
 	}
-	if len(j.Snapshot(&m, "apply", now).Holds) != 1 {
+	if len(j.Snapshot(&m, View{Mode: "apply", Synced: true}, now).Holds) != 1 || j.History[len(j.History)-1].Kind != held {
 		t.Fatal("missing hold")
 	}
 	j.Active = nil
