@@ -75,6 +75,6 @@ make lint test build
 make test-image
 ```
 
-The image test uses Docker. It builds a non-root Distroless image with ko, starts it with a disposable broker and synthetic inventory, and exercises the status and monitoring endpoints. `make image` loads `ko.local/zota:latest` into the local Docker daemon.
+The image test uses Docker. It builds a non-root Distroless image with ko, starts it with a disposable broker and synthetic inventory, and exercises the status and monitoring endpoints. `make image` loads `ko.local/zota:latest` into the local Docker daemon. For each revision on `main`, CI builds the multi-platform image once, runs the image test against its amd64 variant and copies the image and its SBOMs unchanged to GHCR.
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

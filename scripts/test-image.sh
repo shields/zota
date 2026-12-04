@@ -14,6 +14,7 @@
 
 set -eu
 
+image=$1
 broker_image='eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4'
 broker=$(docker run -d -p 127.0.0.1::8080 "$broker_image" mosquitto)
 app=''
@@ -22,7 +23,7 @@ cleanup() {
     docker rm -f "$broker" >/dev/null
 }
 trap cleanup EXIT
-app=$(docker run -d --network "container:$broker" --read-only --cap-drop ALL ko.local/zota:latest)
+app=$(docker run -d --network "container:$broker" --read-only --cap-drop ALL "$image")
 address=$(docker port "$broker" 8080/tcp)
 publish() {
     docker exec "$broker" mosquitto_pub -q 1 -r -t "zigbee2mqtt/$1" -m "$2"
@@ -46,4 +47,4 @@ printf '%s' "$page" | grep -q '>prism<'
 printf '%s' "$page" | grep -qF "Version $VERSION<"
 metrics=$(curl -fsS "http://$address/metrics")
 printf '%s\n' "$metrics" | grep -q '^zota_active_attempt 0$'
-test "$(docker image inspect --format '{{.Config.User}}' ko.local/zota:latest)" = '65532'
+test "$(docker image inspect --format '{{.Config.User}}' "$image")" = '65532'
