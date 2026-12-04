@@ -60,6 +60,11 @@ jobs:
     permissions:
       contents: read
       packages: write # Each tested main revision publishes a GitCalVer image to GHCR.
+    services:
+      registry:
+        image: registry:3.1.3@sha256:88b2557195c55999dffd4ca622267f7c3993437d43e3024854f85d177e3d98e0
+        ports:
+          - 5000:5000
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -71,17 +76,26 @@ jobs:
           cache: false
       - id: version
         uses: gitcalver/sh@v20261128.2
+      - id: image
+        name: Build the image
+        env:
+          KO_DOCKER_REPO: localhost:5000/zota
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          image=$(go tool -modfile=tools/image/go.mod ko build --bare --tags "$VERSION" \
+            --platform=linux/amd64,linux/arm64 \
+            --image-label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            ./cmd/zota)
+          echo "ref=$image" >>"$GITHUB_OUTPUT"
+      - name: Test the image
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: sh scripts/test-image.sh "$IMAGE"
       - uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish the tested revision
-        env:
-          KO_DOCKER_REPO: ghcr.io/${{ github.repository }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          go tool -modfile=tools/image/go.mod ko build --bare --tags "$VERSION" \
-            --platform=linux/amd64,linux/arm64 \
-            --image-label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            ./cmd/zota
+      - name: Publish the tested image and its SBOMs
+        run: go tool -modfile=tools/image/go.mod crane copy --all-tags localhost:5000/zota "ghcr.io/$GITHUB_REPOSITORY"

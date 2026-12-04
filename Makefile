@@ -32,7 +32,7 @@ fmt:
 	go tool gofumpt -w .
 	tools/format/node_modules/.bin/prettier --write '*.md' '**/*.yml' '**/*.yaml' --no-error-on-unmatched-pattern
 test-image: image
-	VERSION=$(VERSION) sh scripts/test-image.sh
+	VERSION=$(VERSION) sh scripts/test-image.sh ko.local/zota:latest
 image:
 	KO_DOCKER_REPO=ko.local VERSION=$(VERSION) go tool -modfile=tools/image/go.mod ko build --platform=linux/$(shell go env GOARCH) --base-import-paths ./cmd/zota
 run:
