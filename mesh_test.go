@@ -16,6 +16,7 @@ package zota
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,17 +52,17 @@ func TestStandbySwitch(t *testing.T) {
 	send(d.Name, report)
 	send(d.Name, `{"state":"ON","power_on_behavior":"on","power":0.2}`)
 	send(d.Name, `{"power":12,"update":{"state":"idle","installed_version":2,"latest_version":2}}`)
-	rows := j.Snapshot(&m, "observe", now).Devices
+	rows := j.Snapshot(&m, View{Mode: "observe", Synced: true}, now).Devices
 	row := rows[0]
 	if row.Name != d.Name {
 		row = rows[1]
 	}
-	for _, want := range []string{"Firmware up to date", "load exceeds 0.5 W", "needs one quiet hour"} {
-		if !slices.Contains(row.Reasons, want) {
+	for _, want := range []string{"Firmware up to date|", "load exceeds 0.5 W|", "needs one quiet hour until "} {
+		if !strings.Contains(strings.Join(row.Reasons, "|"), want) {
 			t.Fatal(row)
 		}
 	}
-	if row.Output != "ON" || row.Load != "12 W" || row.Restore != "on" || row.Next == "" ||
+	if row.Output != "ON" || row.Load != "12 W" || row.Restore != "on" || row.Next != "" ||
 		row.QuietCause != "Standby load changed" || row.UpdateAvailable || row.Eligibility != "Up to date" {
 		t.Fatal(row)
 	}
@@ -82,7 +83,7 @@ func TestStandbySwitch(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	send(d.Name, `{"power":0.4}`)
-	if top := j.Snapshot(&m, "observe", now).Devices[0]; !top.UpdateAvailable ||
+	if top := j.Snapshot(&m, View{Mode: "observe", Synced: true}, now).Devices[0]; !top.UpdateAvailable ||
 		top.Decision != eligibleStatus || top.Eligibility != "Eligible" || top.Load != "0.4 W" {
 		t.Fatal(top)
 	}

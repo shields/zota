@@ -142,6 +142,7 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 			if r := s.Journal.Releases[key]; r != nil && r.Hold != "" {
 				prior := encode(s.Journal)
 				delete(s.Journal.Releases, key)
+				s.Journal.note(now, "", "", "Operator resumed "+key)
 				return s.save(ctx, prior, nil)
 			}
 		}
@@ -185,6 +186,9 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 			return err
 		}
 		status := stringValue(envelope["status"])
+		if failure := []rune(stringValue(envelope["error"])); status != "ok" && len(failure) > 0 {
+			status = string(failure[:min(len(failure), 160)])
+		}
 		tx := stringValue(envelope["transaction"])
 		s.Journal.Response(strings.TrimPrefix(topic, responses), status, tx, now)
 	case before.Address != "" && len(p.Data) > 0:
@@ -192,7 +196,7 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 		req = s.Journal.Report(&s.Mesh, d, before, ReportEvent{d.lastReport, p.Retained}, now)
 	case !p.Retained && strings.Contains(topic, "/set"):
 		_, attr, _ := strings.Cut(topic+"/", "/set/")
-		s.Journal.UserCommand(&s.Mesh, topic, commandFields(strings.TrimSuffix(attr, "/"), p.Data))
+		s.Journal.UserCommand(&s.Mesh, topic, commandFields(strings.TrimSuffix(attr, "/"), p.Data), now)
 	case replay && s.Journal.Active != nil:
 		s.Journal.Active.Uncertain = true
 	default:
@@ -214,8 +218,7 @@ func (s *Service) Step(ctx context.Context, now time.Time) error {
 		}
 	}
 	if now.Sub(s.lastStatus) >= 5*time.Second {
-		snapshot := s.Journal.Snapshot(&s.Mesh, mode, now)
-		snapshot.Ready = snapshot.Ready && s.Synced
+		snapshot := s.Journal.Snapshot(&s.Mesh, View{Mode: mode, Synced: s.Synced}, now)
 		s.web.Set(snapshot)
 		if s.lastStatus.IsZero() || now.Unix()/900 != s.lastStatus.Unix()/900 {
 			slog.Info("rollout decision", "mode", mode, "decision", snapshot.Decision, "attempt", snapshot.Attempt)

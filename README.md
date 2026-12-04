@@ -16,7 +16,7 @@ limitations under the License.
 
 # Zota
 
-Zota coordinates firmware updates for Zigbee2MQTT. Run it in observe mode to see which device it would choose and why. Its read-only HTTP page ranks devices by rollout priority. Search by name or model, or filter to available updates or eligible devices. Expand a row for all eligibility reasons, firmware versions, reported output, power, restart behavior and the timing of the quiet hour. All times are UTC. The page also shows Zota’s version, transfer progress and held releases. The page updates as reports arrive.
+Zota coordinates firmware updates for Zigbee2MQTT. Run it in observe mode to see which device it would choose and why. Its read-only HTTP page states what Zota is doing or waiting for, names the devices it is waiting for and gives the deadline when one applies. It lists the eligible devices in the order they would start, the progress and pacing of each firmware rollout, and Zota’s recent requests with their results. Below that it ranks devices by rollout priority, after the device being updated and any device that holds up every update. Search by name or model, or filter to available updates or eligible devices. Expand a row for all eligibility reasons, firmware versions, reported output, power, restart behavior and the timing of the quiet hour. All times are UTC. The page also shows Zota’s version, transfer progress and held releases. The page updates as reports arrive.
 
 ## Run locally
 
@@ -49,7 +49,7 @@ Enable Zigbee2MQTT availability and ISO 8601 `last_seen` reporting. Use synchron
 
 ## State and operation
 
-Run one apply instance with broker persistence enabled. Zota records its attempt, release history, holds and device cooldowns in the QoS 1 retained message `zota/state`. It waits for the broker's checkpoint acknowledgement before sending a non-retained OTA request. On reconnect it restores the checkpoint and resubscribes to inventory, device reports and commands. A lost acknowledgement can leave an uncertain attempt visible until its deadline. Include the broker’s retained database in backups.
+Run one apply instance with broker persistence enabled. Zota records its attempt, release history, holds, device cooldowns and its 40 most recent actions in the QoS 1 retained message `zota/state`. An observe instance shows the recent actions of the apply instance from that message. It waits for the broker's checkpoint acknowledgement before sending a non-retained OTA request. On reconnect it restores the checkpoint and resubscribes to inventory, device reports and commands. A lost acknowledgement can leave an uncertain attempt visible until its deadline. Include the broker’s retained database in backups.
 
 Observe mode needs read access to `zota/state`, the bridge state, devices and groups, and the discovered device and group topic trees (including commands and availability). Apply mode also needs:
 
