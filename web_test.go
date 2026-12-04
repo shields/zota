@@ -29,7 +29,7 @@ type brokenWriter struct{ http.ResponseWriter }
 func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
 func TestWeb(t *testing.T) {
 	t.Parallel()
-	w := new(Web)
+	w := &Web{Version: "20261203.1"}
 	_, initial := w.snapshot()
 	w.Set(Status{Mode: "Observe"})
 	select {
@@ -64,7 +64,7 @@ func TestWeb(t *testing.T) {
 	body := check("/", 200).Body.String()
 	for _, want := range []string{
 		`data-name="&lt;example&gt;"`, `data-eligible="true" data-update="true"`, `data-eligible="false" data-update="false"`,
-		"1 of 2 eligible", ">Eligible<", ">In use<", "release held", "output ON", "15 W", "+1 more",
+		"Version 20261203.1", "1 of 2 eligible", ">Eligible<", ">In use<", "release held", "output ON", "15 W", "+1 more",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatal(want)
@@ -75,7 +75,8 @@ func TestWeb(t *testing.T) {
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/events", nil)
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, req)
-	if !strings.Contains(rw.Body.String(), "data: ") || !strings.Contains(rw.Body.String(), "Uptime ") {
+	if !strings.Contains(rw.Body.String(), "data: ") || !strings.Contains(rw.Body.String(), "Uptime ") ||
+		!strings.Contains(rw.Body.String(), "Version 20261203.1") {
 		t.Fatal(rw.Body)
 	}
 	w.Set(Status{Attempt: "fixture", Holds: []string{"held"}, Devices: []DeviceRow{{Decision: "eligible"}}})
