@@ -15,6 +15,7 @@
 package zota
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -136,7 +137,7 @@ func connectedSession(ctx context.Context, w *Web, c Config,
 	}
 	defer func() { cancel(); <-manager.Done() }()
 	if err = manager.AwaitConnection(ctx); err != nil {
-		return err
+		return cmp.Or(ctx.Err(), err)
 	}
 	return runConnected(ctx, transport{manager}, w, c.Mode, manager.Done(), incoming)
 }

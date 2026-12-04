@@ -16,8 +16,10 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestServe(t *testing.T) {
@@ -41,6 +43,36 @@ func TestServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := serve(ctx); shutdownError(err) != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	t.Setenv("HTTP_ADDR", addr)
+	t.Setenv("MQTT_URL", "mqtt://127.0.0.1:1")
+	ctx, cancel = context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- serve(ctx) }()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		select {
+		case err := <-served:
+			t.Fatal("serve exited early: ", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("server did not start")
+		}
+		resp, getErr := http.Get("http://" + addr + "/healthz")
+		if getErr == nil {
+			resp.Body.Close()
+			break
+		}
+	}
+	cancel()
+	if err := <-served; err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HTTP_ADDR", "")
