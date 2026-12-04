@@ -70,6 +70,30 @@ func TestEligibility(t *testing.T) {
 			time.Time{},
 			"ON switch requires restore ON",
 		},
+		{
+			func(d *Device) { d.Output = "ON"; d.MeteredSwitch = true; d.Watts = new(3.2) },
+			Release{},
+			time.Time{},
+			"load exceeds 0.5 W",
+		},
+		{
+			func(d *Device) { d.Output = "ON"; d.MeteredSwitch = true },
+			Release{},
+			time.Time{},
+			"standby power unknown",
+		},
+		{
+			func(d *Device) { d.Output = "ON"; d.MeteredSwitch = true; d.Restore = "on"; d.Watts = new(3.2) },
+			Release{},
+			time.Time{},
+			"load exceeds 0.5 W",
+		},
+		{
+			func(d *Device) { d.Output = "ON"; d.MeteredSwitch = true; d.Restore = "on"; d.Watts = new(0.5) },
+			Release{},
+			time.Time{},
+			"",
+		},
 		{func(d *Device) { d.Output = "" }, Release{}, time.Time{}, "output unknown"},
 	}
 	for _, tt := range tests {
