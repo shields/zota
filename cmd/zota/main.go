@@ -29,6 +29,8 @@ import (
 	"msrl.dev/zota"
 )
 
+var version = "dev"
+
 func serve(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -48,7 +50,7 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	web := new(zota.Web)
+	web := &zota.Web{Version: version}
 	server := &http.Server{
 		Handler: web.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },

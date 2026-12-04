@@ -41,15 +41,16 @@ type DeviceRow struct {
 
 // Status is an immutable snapshot for HTTP readers.
 type Status struct {
-	Mode, Decision, Attempt, Updated string
-	Ready                            bool
-	Devices                          []DeviceRow
-	Holds                            []string
-	Uptime                           time.Duration
+	Mode, Decision, Attempt, Updated, Version string
+	Ready                                     bool
+	Devices                                   []DeviceRow
+	Holds                                     []string
+	Uptime                                    time.Duration
 }
 
 // Web serves the latest snapshot and signals connected browsers on changes.
 type Web struct {
+	Version string
 	mu      sync.Mutex
 	status  Status
 	changed chan struct{}
@@ -74,6 +75,7 @@ func (w *Web) snapshot() (Status, <-chan struct{}) {
 	}
 	s := w.status
 	s.Uptime = time.Since(processStart).Truncate(time.Second)
+	s.Version = w.Version
 	return s, w.changed
 }
 

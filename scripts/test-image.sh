@@ -43,6 +43,7 @@ curl -fsS "http://$address/readyz" >/dev/null
 page=$(curl -fsS "http://$address/")
 printf '%s' "$page" | grep -q 'observe'
 printf '%s' "$page" | grep -q '>prism<'
+printf '%s' "$page" | grep -qF "Version $VERSION<"
 metrics=$(curl -fsS "http://$address/metrics")
 printf '%s\n' "$metrics" | grep -q '^zota_active_attempt 0$'
 test "$(docker image inspect --format '{{.Config.User}}' ko.local/zota:latest)" = '65532'

@@ -16,7 +16,7 @@ limitations under the License.
 
 # Zota
 
-Zota coordinates firmware updates for Zigbee2MQTT. Run it in observe mode to see which device it would choose and why. Its read-only HTTP page ranks devices by rollout priority. Search by name or model, or filter to available updates or eligible devices. Expand a row for all eligibility reasons, firmware versions, reported output, power, restart behavior and the timing of the quiet hour. All times are UTC. The page also shows transfer progress and held releases. The page updates as reports arrive.
+Zota coordinates firmware updates for Zigbee2MQTT. Run it in observe mode to see which device it would choose and why. Its read-only HTTP page ranks devices by rollout priority. Search by name or model, or filter to available updates or eligible devices. Expand a row for all eligibility reasons, firmware versions, reported output, power, restart behavior and the timing of the quiet hour. All times are UTC. The page also shows Zota’s version, transfer progress and held releases. The page updates as reports arrive.
 
 ## Run locally
 

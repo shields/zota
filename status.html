@@ -54,7 +54,7 @@ limitations under the License.
     .identity { gap: .85rem; }
     .brand { font-size: 1.45rem; font-weight: 780; letter-spacing: -.06em; }
     .service { padding-left: .85rem; border-left: 1px solid var(--line); font-size: .94rem; font-weight: 550; }
-    .runtime { gap: 1rem; font-size: .8rem; }
+    .runtime { gap: 1rem; font-size: .8rem; white-space: nowrap; }
     .runtime, .model, .column-head, .match-count, .updated, .empty, .facts dt { color: var(--muted); }
     .runtime, .updated, .score, .facts dd { font-variant-numeric: tabular-nums; }
     .hero { justify-content: space-between; gap: 2rem; padding: 1.5rem 2rem; border-radius: .9rem; color: var(--hero-ink); background: var(--hero); }
@@ -121,7 +121,7 @@ limitations under the License.
       .masthead { padding: 1rem 0; }
       .identity { gap: .6rem; }
       .service { padding-left: .6rem; font-size: .83rem; }
-      .runtime { font-size: .75rem; }
+      .runtime { flex-direction: column; align-items: flex-end; gap: 0; font-size: .75rem; }
       .hero { gap: .75rem; }
       .score { padding-left: .75rem; }
       .score strong { font-size: 1.55rem; }
@@ -227,7 +227,7 @@ limitations under the License.
 <div id="overview">
   <header class="masthead">
     <div class="identity"><span class="brand">Zota</span><span class="service">Firmware updates</span></div>
-    <div class="runtime">Uptime {{.Uptime}}</div>
+    <div class="runtime"><span>Version {{.Version}}</span><span>Uptime {{.Uptime}}</span></div>
   </header>
   <div class="hero">
     <div><span class="mode">{{.Mode}} mode</span><h1>{{.Decision}}</h1></div>

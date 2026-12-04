@@ -13,6 +13,7 @@
 # limitations under the License.
 
 .PHONY: test-image image build test lint fmt install run actions-lock actions-lock-install actions-lock-verify-local actions-lock-verify
+VERSION ?= dev
 install: install-formatter
 	go tool lefthook install
 .PHONY: install-formatter
@@ -31,9 +32,9 @@ fmt:
 	go tool gofumpt -w .
 	tools/format/node_modules/.bin/prettier --write '*.md' '**/*.yml' '**/*.yaml' --no-error-on-unmatched-pattern
 test-image: image
-	sh scripts/test-image.sh
+	VERSION=$(VERSION) sh scripts/test-image.sh
 image:
-	KO_DOCKER_REPO=ko.local go tool -modfile=tools/image/go.mod ko build --platform=linux/$(shell go env GOARCH) --base-import-paths ./cmd/zota
+	KO_DOCKER_REPO=ko.local VERSION=$(VERSION) go tool -modfile=tools/image/go.mod ko build --platform=linux/$(shell go env GOARCH) --base-import-paths ./cmd/zota
 run:
 	go run ./cmd/zota
 actions-lock-install:
