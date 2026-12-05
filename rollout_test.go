@@ -44,7 +44,8 @@ func TestCandidateTies(t *testing.T) {
 			t.Fatal("rename changed selection")
 		}
 		snapshot := j.Snapshot(&m, View{Mode: "observe", Synced: true}, now)
-		if snapshot.Devices[0].Name != first.Name || snapshot.Decision != "Observe mode: "+first.Name+" would be next" {
+		if snapshot.Devices[0].Name != first.Name || snapshot.Decision != first.Name+" would be next" ||
+			snapshot.Detail != "Set ZOTA_MODE=apply to start updates." {
 			t.Fatal(snapshot)
 		}
 		selected[first.Address] = true
@@ -333,17 +334,17 @@ func TestActiveOutlook(t *testing.T) {
 	if s := j.Snapshot(m, View{Mode: applyMode}, now); s.Ready || s.Decision != "Restoring the saved checkpoint" {
 		t.Fatal(s)
 	}
-	s := f.expect("Starting na", "within a second")
+	s := f.expect("Starting na", "")
 	if !slices.Equal(s.Queue, []string{
 		"na · firmware 1 → 2", "nb · firmware 1 → 2 · at least 24 h after na is verified",
 	}) ||
 		!slices.Equal(s.Devices[1].Reasons, []string{
-			"In line behind 1 eligible device", "Starts at least 24 h after na is verified",
-			"Update available · quiet for at least 1h",
-		}) || s.Devices[0].Reasons[0] != "Next in line: starting within a second" ||
+			"Behind 1 device", "Starts at least 24 h after na is verified",
+			"Update available · quiet for 1 h or more",
+		}) || s.Devices[0].Reasons[0] != "Next in line: starting now" || s.Detail != "" ||
 		s.Releases[0] != (ReleaseRow{
 			"Example P · firmware 2", "0 verified · 2 pending",
-			"2 devices eligible now. The pauses between its devices add up to at least 24 h.",
+			"2 devices eligible. Pauses total at least 24 h.",
 		}) {
 		t.Fatal(s)
 	}
@@ -352,17 +353,17 @@ func TestActiveOutlook(t *testing.T) {
 		address, stage, headline, detail string
 		foreign, uncertain               bool
 	}{
-		{"a", checking, "Checking na before its update", "passed at 07:01 UTC (59 min ago); Zota acts at", false, false},
+		{"a", checking, "Checking na before its update", "Overdue since 07:01 UTC (59 min ago); acts at", false, false},
 		{"a", sent, "Waiting for Zigbee2MQTT to install firmware 2 on na", "2026-12-06 07:00 UTC (in 47 h)", false, false},
 		{"b", sent, "Waiting for Zigbee2MQTT to schedule firmware 2 on nb", "holds the release", false, false},
-		{"b", scheduled, "Waiting for nb to collect its update", "since 07:00 UTC (1 h ago) and downloads", false, false},
-		{"b", scheduled, "Waiting for nb to collect its update", "retries nb after 7 days", false, false},
-		{"b", canceling, "Canceling the unused schedule for nb", "schedule at 08:00 UTC", false, false},
+		{"b", scheduled, "Waiting for nb to collect its update", "since 07:00 UTC (1 h ago); downloads", false, false},
+		{"b", scheduled, "Waiting for nb to collect its update", "retries nb in 7 days", false, false},
+		{"b", canceling, "Canceling the unused schedule for nb", "Cancel requested 08:00 UTC, repeated hourly", false, false},
 		{"a", recovering, "Verifying na after its update", "explicit ON or OFF command", false, true},
-		{"b", recovering, "Verifying nb after its update", "a fresh report from nb. If", false, true},
-		{"a", updating, "Updating na 42.0%", "started outside Zota", true, false},
-		{"a", updating, "Updating na 42.0%", "hours. Zota then verifies", false, false},
-		{"gone", updating, "gone left the inventory during its update", "it is still missing by", false, false},
+		{"b", recovering, "Verifying nb after its update", "Waiting for a fresh report. If none by", false, true},
+		{"a", updating, "Updating na 42.0%", "firmware 2. Started outside Zota.", true, false},
+		{"a", updating, "Updating na 42.0%", "Installing firmware 2.", false, false},
+		{"gone", updating, "gone left the inventory during its update", "If still missing by", false, false},
 	} {
 		a.Progress = "42.0%"
 		j.Active = &Attempt{
@@ -370,12 +371,11 @@ func TestActiveOutlook(t *testing.T) {
 			Owned: !tc.foreign, Uncertain: tc.uncertain,
 		}
 		f.expect(tc.headline, tc.detail)
-		closing := "one device at a time, so nothing else starts until this is settled. Behind it: "
-		if tc.stage == scheduled {
-			closing = "no other device is updating, scheduled or still unreported, Zota cancels this schedule, updates " +
-				"that device and schedules nb again later. Behind it: "
+		s = f.status()
+		if yields := strings.HasSuffix(s.Detail, " Yields to an eligible mains device, then is rescheduled."); yields !=
+			(tc.stage == scheduled) || !strings.HasSuffix(s.Detail, ".") || strings.Contains(s.Detail, "eligible:") {
+			t.Fatal(s.Detail)
 		}
-		s = f.expect(tc.headline, closing)
 		pacing := "at least 24 h after n" + tc.address + " is verified"
 		if tc.stage == scheduled {
 			pacing = "na · firmware 1 → 2"
@@ -384,7 +384,7 @@ func TestActiveOutlook(t *testing.T) {
 			row.Eligibility != stageLabels[tc.stage] || row.Reasons[0] != tc.headline || s.EligibleCount() != 1 ||
 			!strings.HasSuffix(s.Queue[0], pacing) ||
 			!strings.HasPrefix(s.Releases[0].Outlook,
-				row.Name+" is in progress. 1 device eligible and in line behind it. The pauses ")) {
+				row.Name+" in progress. 1 device eligible, queued behind it. Pauses total ")) {
 			t.Fatal(s)
 		}
 	}
@@ -400,8 +400,7 @@ func TestYield(t *testing.T) {
 	}
 	j.Response("schedule", "ok", "tx", f.now)
 	b.Phase, b.Available = scheduled, false
-	f.expect("Waiting for nb to collect its update", "schedules nb again later. No other device is eligible now: "+
-		"Quiet hour (1).")
+	f.expect("Waiting for nb to collect its update", "then is rescheduled. Nothing else eligible: Quiet hour (1).")
 
 	f.now = f.now.Add(time.Hour)
 	b.Reported = false
@@ -417,14 +416,14 @@ func TestYield(t *testing.T) {
 	if j.Tick(m, f.now, "t1").Topic != otaPath+"unschedule" || !j.Active.Yield || j.Active.Stage != canceling {
 		t.Fatal(j)
 	}
-	s := f.expect("Canceling the unused schedule for nb", "A mains-powered device became eligible, so Zota asked "+
-		"Zigbee2MQTT to remove the schedule at 09:00 UTC")
+	s := f.expect("Canceling the unused schedule for nb", "A mains device is eligible. Cancel requested 09:00 UTC, "+
+		"repeated every minute until confirmed. nb is rescheduled at least 1 h later.")
 	if s.Queue[0] != "na · firmware 1 → 2" ||
 		s.Devices[1].Reasons[0] != "Next in line: starts once the schedule for nb is canceled" {
 		t.Fatal(s)
 	}
 	j.Response("unschedule", "busy", "t1", f.now)
-	f.expect("Canceling the unused schedule for nb", "after the cancellation. Zigbee2MQTT refused the last request: busy.")
+	f.expect("Canceling the unused schedule for nb", "1 h later. Last request refused: busy.")
 	if j.Tick(m, f.now.Add(30*time.Second), "t2") != nil || j.Active == nil {
 		t.Fatal(j)
 	}
@@ -438,8 +437,8 @@ func TestYield(t *testing.T) {
 		t.Fatal(j)
 	}
 	assertRecorded(t, f.status(),
-		"|A mains-powered device is ready; asked Zigbee2MQTT to cancel the schedule (2 times)",
-		"|Schedule canceled to make way for a mains-powered device")
+		"|Mains device ready; asked Zigbee2MQTT to cancel the schedule (2 times)",
+		"|Schedule canceled for a mains device")
 	if j.Tick(m, f.now, "t3").Topic != "a/get" || j.Active.Address != "a" {
 		t.Fatal(j)
 	}
@@ -475,25 +474,24 @@ func TestBacklog(t *testing.T) {
 	a.QuietSince = now.Add(-30 * time.Minute)
 	const headline = "Waiting for nb to collect its update"
 	s := f.status()
-	if !strings.HasSuffix(s.Detail, "schedules nb again later. No other device is eligible now: Quiet hour (1).") ||
-		s.Releases[0].Outlook != "nb is in progress. None eligible now: Quiet hour (1). The pauses between its "+
-			"devices add up to at least 24 h." {
+	if !strings.HasSuffix(s.Detail, "then is rescheduled. Nothing else eligible: Quiet hour (1).") ||
+		s.Releases[0].Outlook != "nb in progress. None eligible: Quiet hour (1). Pauses total at least 24 h." {
 		t.Fatal(s)
 	}
 	b.Vendor = "Other"
 	f.j.Active.Release = b.Key()
-	const timed = ": Quiet hour (1). The first, na, is eligible no earlier than 08:30 UTC (in 30 min)."
-	s = f.expect(headline, "schedules nb again later. No other device is eligible now"+timed)
-	if s.Releases[0].Outlook != "None eligible now"+timed || s.Releases[1].Outlook != "nb is in progress." {
+	const timed = ": Quiet hour (1). Earliest: na at 08:30 UTC (in 30 min)."
+	s = f.expect(headline, "then is rescheduled. Nothing else eligible"+timed)
+	if s.Releases[0].Outlook != "None eligible"+timed || s.Releases[1].Outlook != "nb in progress." {
 		t.Fatal(s.Releases)
 	}
 	a.Online = false
-	s = f.expect(headline, "schedules nb again later. No other device is eligible now: Offline (1).")
-	if s.Releases[0].Outlook != "None eligible now: Offline (1)." {
+	s = f.expect(headline, "then is rescheduled. Nothing else eligible: Offline (1).")
+	if s.Releases[0].Outlook != "None eligible: Offline (1)." {
 		t.Fatal(s.Releases)
 	}
 	a.Supported = false
-	if s = f.status(); !strings.HasSuffix(s.Detail, "schedules nb again later.") || len(s.Releases) != 1 {
+	if s = f.status(); !strings.HasSuffix(s.Detail, "then is rescheduled.") || len(s.Releases) != 1 {
 		t.Fatal(s)
 	}
 }
@@ -517,16 +515,19 @@ func TestIdleOutlook(t *testing.T) {
 	f := newOutlookFixture(t)
 	m, a, b, now := &f.m, f.a, f.b, f.now
 	a.Phase, a.Available, a.Progress = updating, false, "42.0%"
-	s := f.expect("Waiting for na's update", "No time can be predicted")
-	if s.Waiting[0] != "na · updating 42.0%, not tracked by Zota" || s.Devices[0].Eligibility != "Updating" {
+	s := f.expect("Waiting for na's update", "Nothing starts until untracked updates finish or are unscheduled in "+
+		"Zigbee2MQTT.")
+	if s.Waiting[0] != "na · updating 42.0%, untracked" || s.Devices[0].Eligibility != "Updating" {
 		t.Fatal(s)
 	}
 	a.Phase, b.Reported, b.Online = scheduled, false, false
-	s = f.expect("Waiting for 2 devices", "has not seen. Zigbee2MQTT")
+	s = f.expect("Waiting for 2 devices", "Nothing starts until every OTA-capable device reports and untracked updates "+
+		"finish or are unscheduled in Zigbee2MQTT.")
 	if !slices.Equal(s.Waiting, []string{
-		"na · has a scheduled update that Zota is not tracking",
-		"nb · has not reported on this connection, and is offline or unconfirmed",
-	}) || s.Devices[0].Reasons[0] != "scheduled · every other update waits until it finishes" ||
+		"na · scheduled, untracked",
+		"nb · no report, offline or unconfirmed",
+	}) || s.Devices[0].Reasons[0] != "scheduled · blocks every other update" ||
+		s.Devices[1].Reasons[0] != "no report yet · blocks every update" ||
 		s.Devices[1].Eligibility != "No report" {
 		t.Fatal(s)
 	}
@@ -535,7 +536,8 @@ func TestIdleOutlook(t *testing.T) {
 		f.add(fmt.Sprint("c", i), battery).Reported = false
 	}
 	f.view.Mode = "observe"
-	s = f.expect("Waiting for 9 devices to report", "blocks every update. This instance is in observe mode")
+	s = f.expect("Waiting for 9 devices to report", "Nothing starts until every OTA-capable device reports. Observe "+
+		"mode starts nothing.")
 	if len(s.Waiting) != 8 || s.WaitingMore != 1 || s.Devices[9].Name != "na" {
 		t.Fatal(s)
 	}
@@ -546,16 +548,17 @@ func TestIdleOutlook(t *testing.T) {
 
 	b.Reported, b.Online = true, true
 	a.QuietSince, b.QuietSince = now.Add(-30*time.Minute), now.Add(-10*time.Minute)
-	s = f.expect("Next update no earlier than 08:30 UTC (in 30 min)", "na is the first device")
+	s = f.expect("Earliest update: 08:30 UTC (in 30 min)", "First: na. Any use restarts its quiet hour.")
 	row := s.Devices[0]
 	if row.Next != "08:30 UTC (in 30 min)" || row.Reasons[0] != "needs one quiet hour until "+row.Next {
 		t.Fatal(s)
 	}
 	a.Online, b.Online = false, false
-	f.expect("No device can be updated yet", "Updates are available for 2 devices, but each is blocked by "+
-		"something Zota cannot time: Offline (2).")
+	f.expect("No device can be updated yet", "Blocked with no end time: Offline (2).")
 	a.Available, b.Available = false, false
-	f.expect("No updates available", "newer than what it runs")
+	if s = f.expect("No updates available", ""); s.Detail != "" {
+		t.Fatal(s.Detail)
+	}
 }
 
 func TestHistory(t *testing.T) {
@@ -580,7 +583,7 @@ func TestHistory(t *testing.T) {
 	}
 	j.Response("unschedule", "ok", "tx", f.now)
 	assertRecorded(t, f.status(),
-		"|Asked Zigbee2MQTT to schedule firmware 2", "|Schedule accepted; waiting for the device to check in",
+		"|Asked Zigbee2MQTT to schedule firmware 2", "|Schedule accepted",
 		"|Schedule unused for 48 hours; asked Zigbee2MQTT to cancel it (2 times)",
 		"deferred|Unused schedule canceled; retrying after 7 days")
 	if len(j.History) != 4 || !j.History[3].At.Equal(f.now) || j.Active != nil {
@@ -595,13 +598,13 @@ func TestRecords(t *testing.T) {
 	j.Releases[a.Key()] = &Release{Hold: "a: expected ON, observed OFF"}
 	s := f.status()
 	if s.Holds[0] != (HoldRow{a.Key(), "na: expected ON, observed OFF"}) || s.Releases[0].Outlook !=
-		"Held for review: na: expected ON, observed OFF. Nothing on this firmware starts until an operator resumes it." {
+		"Held for review." {
 		t.Fatal(s)
 	}
 	j.Releases[a.Key()] = &Release{Recovered: map[string]bool{"z": true}, Last: now}
 	release := f.status().Releases[0]
-	if release.Progress != "1 verified · 2 pending" || release.Outlook != "Observing the last verified upgrade until "+
-		"2026-12-05 08:00 UTC (in 24 h). The pauses between its devices add up to at least 36 h." {
+	if release.Progress != "1 verified · 2 pending" ||
+		release.Outlook != "Observing until 2026-12-05 08:00 UTC (in 24 h). Pauses total at least 36 h." {
 		t.Fatal(release)
 	}
 	for i := range historyLimit + 10 {
