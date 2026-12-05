@@ -370,10 +370,19 @@ func TestActiveOutlook(t *testing.T) {
 			Owned: !tc.foreign, Uncertain: tc.uncertain,
 		}
 		f.expect(tc.headline, tc.detail)
-		s = f.expect(tc.headline, "one device at a time, so nothing else starts until this is settled. Behind it: ")
+		closing := "one device at a time, so nothing else starts until this is settled. Behind it: "
+		if tc.stage == scheduled {
+			closing = "no other device is updating, scheduled or still unreported, Zota cancels this schedule, updates " +
+				"that device and schedules nb again later. Behind it: "
+		}
+		s = f.expect(tc.headline, closing)
+		pacing := "at least 24 h after n" + tc.address + " is verified"
+		if tc.stage == scheduled {
+			pacing = "na · firmware 1 → 2"
+		}
 		if row := s.Devices[0]; tc.address != "gone" && (row.Name != "n"+tc.address || row.Decision != tc.stage ||
 			row.Eligibility != stageLabels[tc.stage] || row.Reasons[0] != tc.headline || s.EligibleCount() != 1 ||
-			!strings.HasSuffix(s.Queue[0], "at least 24 h after "+row.Name+" is verified") ||
+			!strings.HasSuffix(s.Queue[0], pacing) ||
 			!strings.HasPrefix(s.Releases[0].Outlook,
 				row.Name+" is in progress. 1 device eligible and in line behind it. The pauses ")) {
 			t.Fatal(s)
@@ -381,16 +390,92 @@ func TestActiveOutlook(t *testing.T) {
 	}
 }
 
+func TestYield(t *testing.T) {
+	t.Parallel()
+	f := newOutlookFixture(t)
+	j, m, a, b := &f.j, &f.m, f.a, f.b
+	a.QuietSince = f.now
+	if j.Tick(m, f.now, "tx").Topic != otaPath+"schedule" {
+		t.Fatal(j)
+	}
+	j.Response("schedule", "ok", "tx", f.now)
+	b.Phase, b.Available = scheduled, false
+	f.expect("Waiting for nb to collect its update", "schedules nb again later. No other device is eligible now: "+
+		"Quiet hour (1).")
+
+	f.now = f.now.Add(time.Hour)
+	b.Reported = false
+	if j.Tick(m, f.now, "t1") != nil {
+		t.Fatal(j)
+	}
+	b.Reported = true
+	f.add("c", battery).Reported = false
+	if j.Tick(m, f.now, "t1") != nil {
+		t.Fatal(j)
+	}
+	delete(m.Devices, "c")
+	if j.Tick(m, f.now, "t1").Topic != otaPath+"unschedule" || !j.Active.Yield || j.Active.Stage != canceling {
+		t.Fatal(j)
+	}
+	s := f.expect("Canceling the unused schedule for nb", "A mains-powered device became eligible, so Zota asked "+
+		"Zigbee2MQTT to remove the schedule at 09:00 UTC")
+	if s.Queue[0] != "na · firmware 1 → 2" ||
+		s.Devices[1].Reasons[0] != "Next in line: starts once the schedule for nb is canceled" {
+		t.Fatal(s)
+	}
+	j.Response("unschedule", "busy", "t1", f.now)
+	f.expect("Canceling the unused schedule for nb", "after the cancellation. Zigbee2MQTT refused the last request: busy.")
+	if j.Tick(m, f.now.Add(30*time.Second), "t2") != nil || j.Active == nil {
+		t.Fatal(j)
+	}
+	f.now = f.now.Add(time.Minute)
+	if j.Tick(m, f.now, "t2").Topic != otaPath+"unschedule" {
+		t.Fatal(j)
+	}
+	j.Response("unschedule", "ok", "t2", f.now)
+	b.Phase, b.Available = idle, true
+	if j.Active != nil || !j.Cooldowns["b"].Equal(f.now.Add(yieldDelay)) {
+		t.Fatal(j)
+	}
+	assertRecorded(t, f.status(),
+		"|A mains-powered device is ready; asked Zigbee2MQTT to cancel the schedule (2 times)",
+		"|Schedule canceled to make way for a mains-powered device")
+	if j.Tick(m, f.now, "t3").Topic != "a/get" || j.Active.Address != "a" {
+		t.Fatal(j)
+	}
+
+	j.Active = &Attempt{Address: "b", Release: b.Key(), Stage: canceling, Target: 2, Owned: true, Yield: true}
+	before := *b
+	b.Phase, b.Available = updating, false
+	if j.Report(m, b, before, ReportEvent{}, f.now); j.Active.Stage != updating || j.Active.Yield {
+		t.Fatal(j.Active)
+	}
+	before = *b
+	b.Phase = scheduled
+	if j.Report(m, b, before, ReportEvent{}, f.now); j.Active.Stage != scheduled {
+		t.Fatal(j.Active)
+	}
+	assertRecorded(t, f.status(), "|Transfer stopped early; the schedule remains")
+
+	j.Active.Stage, j.Active.Yield, j.Active.Since = canceling, true, f.now.Add(-patience)
+	if j.Tick(m, f.now, "t4").Topic != otaPath+"unschedule" || j.Active.Yield {
+		t.Fatal(j.Active)
+	}
+	assertRecorded(t, f.status(), "|Schedule unused for 48 hours; asked Zigbee2MQTT to cancel it")
+}
+
 func TestBacklog(t *testing.T) {
 	t.Parallel()
 	f := newOutlookFixture(t)
 	a, b, now := f.a, f.b, f.now
 	b.Phase, b.Available = scheduled, false
-	f.j.Active = &Attempt{Address: "b", Release: b.Key(), Stage: scheduled, Target: 2, Since: now.Add(-time.Hour)}
+	f.j.Active = &Attempt{
+		Address: "b", Release: b.Key(), Stage: scheduled, Target: 2, Since: now.Add(-time.Hour), Owned: true,
+	}
 	a.QuietSince = now.Add(-30 * time.Minute)
 	const headline = "Waiting for nb to collect its update"
 	s := f.status()
-	if !strings.HasSuffix(s.Detail, "until this is settled. No other device is eligible now: Quiet hour (1).") ||
+	if !strings.HasSuffix(s.Detail, "schedules nb again later. No other device is eligible now: Quiet hour (1).") ||
 		s.Releases[0].Outlook != "nb is in progress. None eligible now: Quiet hour (1). The pauses between its "+
 			"devices add up to at least 24 h." {
 		t.Fatal(s)
@@ -398,17 +483,31 @@ func TestBacklog(t *testing.T) {
 	b.Vendor = "Other"
 	f.j.Active.Release = b.Key()
 	const timed = ": Quiet hour (1). The first, na, is eligible no earlier than 08:30 UTC (in 30 min)."
-	s = f.expect(headline, "until this is settled. No other device is eligible now"+timed)
+	s = f.expect(headline, "schedules nb again later. No other device is eligible now"+timed)
 	if s.Releases[0].Outlook != "None eligible now"+timed || s.Releases[1].Outlook != "nb is in progress." {
 		t.Fatal(s.Releases)
 	}
 	a.Online = false
-	s = f.expect(headline, "until this is settled. No other device is eligible now: Offline (1).")
+	s = f.expect(headline, "schedules nb again later. No other device is eligible now: Offline (1).")
 	if s.Releases[0].Outlook != "None eligible now: Offline (1)." {
 		t.Fatal(s.Releases)
 	}
 	a.Supported = false
-	if s = f.status(); !strings.HasSuffix(s.Detail, "until this is settled.") || len(s.Releases) != 1 {
+	if s = f.status(); !strings.HasSuffix(s.Detail, "schedules nb again later.") || len(s.Releases) != 1 {
+		t.Fatal(s)
+	}
+}
+
+func TestPacingBehindSchedule(t *testing.T) {
+	t.Parallel()
+	f := newOutlookFixture(t)
+	delete(f.m.Devices, "a")
+	f.add("c", battery)
+	f.b.Phase, f.b.Available = scheduled, false
+	f.j.Active = &Attempt{
+		Address: "b", Release: f.b.Key(), Stage: scheduled, Target: 2, Since: f.now.Add(-time.Hour), Owned: true,
+	}
+	if s := f.status(); !strings.HasSuffix(s.Queue[0], "at least 24 h after nb is verified") {
 		t.Fatal(s)
 	}
 }
@@ -469,6 +568,9 @@ func TestHistory(t *testing.T) {
 	}
 	j.Response("schedule", "ok", "tx", f.now)
 	b.Phase, b.Available = scheduled, false
+	if j.Tick(m, f.now.Add(time.Hour), "tx") != nil {
+		t.Fatal(j)
+	}
 	f.now = f.now.Add(patience)
 	for range 2 {
 		if j.Tick(m, f.now, "tx").Topic != otaPath+"unschedule" {

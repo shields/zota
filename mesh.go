@@ -362,7 +362,9 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		var installed, target bool
 		d.Installed, installed = version(update["installed_version"])
 		d.Target, target = version(update["latest_version"])
-		d.Available = installed && target && d.Phase == available
+		// Zigbee2MQTT reports idle and keeps both versions when a schedule is removed, so a newer latest version
+		// still marks an update on offer.
+		d.Available = installed && target && (d.Phase == available || d.Phase == idle && d.Target > d.Installed)
 	}
 	return nil
 }
