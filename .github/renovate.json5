@@ -13,5 +13,9 @@
 // limitations under the License.
 
 {
-  extends: ["github>shields/right-answers//renovate/go.json5"],
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "github>shields/right-answers//renovate/base.json5",
+    "github>shields/right-answers//renovate/go.json5",
+  ],
 }
