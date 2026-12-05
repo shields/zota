@@ -355,6 +355,7 @@ func TestActiveOutlook(t *testing.T) {
 		{"a", checking, "Checking na before its update", "passed at 07:01 UTC (59 min ago); Zota acts at", false, false},
 		{"a", sent, "Waiting for Zigbee2MQTT to install firmware 2 on na", "2026-12-06 07:00 UTC (in 47 h)", false, false},
 		{"b", sent, "Waiting for Zigbee2MQTT to schedule firmware 2 on nb", "holds the release", false, false},
+		{"b", scheduled, "Waiting for nb to collect its update", "since 07:00 UTC (1 h ago) and downloads", false, false},
 		{"b", scheduled, "Waiting for nb to collect its update", "retries nb after 7 days", false, false},
 		{"b", canceling, "Canceling the unused schedule for nb", "schedule at 08:00 UTC", false, false},
 		{"a", recovering, "Verifying na after its update", "explicit ON or OFF command", false, true},
@@ -369,13 +370,46 @@ func TestActiveOutlook(t *testing.T) {
 			Owned: !tc.foreign, Uncertain: tc.uncertain,
 		}
 		f.expect(tc.headline, tc.detail)
-		s = f.expect(tc.headline, "one device at a time")
+		s = f.expect(tc.headline, "one device at a time, so nothing else starts until this is settled. Behind it: ")
 		if row := s.Devices[0]; tc.address != "gone" && (row.Name != "n"+tc.address || row.Decision != tc.stage ||
 			row.Eligibility != stageLabels[tc.stage] || row.Reasons[0] != tc.headline || s.EligibleCount() != 1 ||
 			!strings.HasSuffix(s.Queue[0], "at least 24 h after "+row.Name+" is verified") ||
-			!strings.HasPrefix(s.Releases[0].Outlook, row.Name+" is in progress. 1 device eligible now. The pauses ")) {
+			!strings.HasPrefix(s.Releases[0].Outlook,
+				row.Name+" is in progress. 1 device eligible and in line behind it. The pauses ")) {
 			t.Fatal(s)
 		}
+	}
+}
+
+func TestBacklog(t *testing.T) {
+	t.Parallel()
+	f := newOutlookFixture(t)
+	a, b, now := f.a, f.b, f.now
+	b.Phase, b.Available = scheduled, false
+	f.j.Active = &Attempt{Address: "b", Release: b.Key(), Stage: scheduled, Target: 2, Since: now.Add(-time.Hour)}
+	a.QuietSince = now.Add(-30 * time.Minute)
+	const headline = "Waiting for nb to collect its update"
+	s := f.status()
+	if !strings.HasSuffix(s.Detail, "until this is settled. No other device is eligible now: Quiet hour (1).") ||
+		s.Releases[0].Outlook != "nb is in progress. None eligible now: Quiet hour (1). The pauses between its "+
+			"devices add up to at least 24 h." {
+		t.Fatal(s)
+	}
+	b.Vendor = "Other"
+	f.j.Active.Release = b.Key()
+	const timed = ": Quiet hour (1). The first, na, is eligible no earlier than 08:30 UTC (in 30 min)."
+	s = f.expect(headline, "until this is settled. No other device is eligible now"+timed)
+	if s.Releases[0].Outlook != "None eligible now"+timed || s.Releases[1].Outlook != "nb is in progress." {
+		t.Fatal(s.Releases)
+	}
+	a.Online = false
+	s = f.expect(headline, "until this is settled. No other device is eligible now: Offline (1).")
+	if s.Releases[0].Outlook != "None eligible now: Offline (1)." {
+		t.Fatal(s.Releases)
+	}
+	a.Supported = false
+	if s = f.status(); !strings.HasSuffix(s.Detail, "until this is settled.") || len(s.Releases) != 1 {
+		t.Fatal(s)
 	}
 }
 

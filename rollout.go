@@ -605,7 +605,8 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 				"Zota holds the release once "+name+" reports neither an update in progress nor a schedule")
 	case scheduled:
 		o.headline = "Waiting for " + name + " to collect its update"
-		o.detail = name + " downloads " + firmware + " the next time it checks in, which Zota cannot predict. " +
+		o.detail = name + " has been scheduled for " + firmware + " since " + when(now, a.Since) +
+			" and downloads it the next time it checks in, which Zota cannot predict. " +
 			expiry(now, limit, "the download has not started", "cancels the schedule and retries "+name+" after 7 days",
 				"Zota acts once "+name+" reports its update status")
 	case canceling:
@@ -691,7 +692,63 @@ func (m *Mesh) stalled() outlook {
 	return o
 }
 
+type backlog struct {
+	count  int
+	labels map[string]int
+	first  *Observation
+	at     time.Time
+}
+
+func (b *backlog) add(item rankedDevice, now time.Time, active *Attempt) {
+	if b.labels == nil {
+		b.labels = map[string]int{}
+	}
+	b.count++
+	b.labels[item.reasons[0].label]++
+	// A device on the active attempt's release also waits out a pause that starts when that attempt is verified.
+	if active != nil && item.device.Key() == active.Release {
+		return
+	}
+	if at := item.earliest(); at.After(now) && (b.first == nil || at.Before(b.at)) {
+		b.at, b.first = at, item.device
+	}
+}
+
+func (b *backlog) causes() string {
+	causes := make([]string, 0, len(b.labels))
+	for _, label := range slices.Sorted(maps.Keys(b.labels)) {
+		causes = append(causes, fmt.Sprintf("%s (%d)", label, b.labels[label]))
+	}
+	return strings.Join(causes, ", ")
+}
+
+func (b *backlog) idle(now time.Time, subject string) string {
+	if b.count == 0 {
+		return ""
+	}
+	text := subject + ": " + b.causes() + "."
+	if b.first != nil {
+		text += " The first, " + cmp.Or(b.first.Name, b.first.Address) + ", is eligible no earlier than " +
+			when(now, b.at) + "."
+	}
+	return text
+}
+
+func (j *Journal) blocked(ranked []rankedDevice, now time.Time) backlog {
+	var b backlog
+	for _, item := range ranked {
+		d := item.device
+		if !d.Supported || !d.Available || d.Target <= d.Installed || len(item.reasons) == 0 ||
+			(j.Active != nil && d.Address == j.Active.Address) {
+			continue
+		}
+		b.add(item, now, j.Active)
+	}
+	return b
+}
+
 func (j *Journal) outlook(m *Mesh, v View, now time.Time, ranked []rankedDevice, queue []*Observation) outlook {
+	waits := j.blocked(ranked, now)
 	switch {
 	case !m.Ready():
 		return outlook{
@@ -706,7 +763,13 @@ func (j *Journal) outlook(m *Mesh, v View, now time.Time, ranked []rankedDevice,
 				"zota/sync. This normally takes seconds. If it lasts, check the broker's access rules for those topics.",
 		}
 	case j.Active != nil:
-		return j.Active.outlook(m, now)
+		o := j.Active.outlook(m, now)
+		behind := waits.idle(now, "No other device is eligible now")
+		if len(queue) > 0 {
+			behind = "Behind it: " + plural(len(queue), "eligible device") + ", listed under Up next."
+		}
+		o.detail = strings.TrimSpace(o.detail + " " + behind)
+		return o
 	default:
 	}
 	observing := ""
@@ -730,37 +793,18 @@ func (j *Journal) outlook(m *Mesh, v View, now time.Time, ranked []rankedDevice,
 				plural(len(queue), "eligible device") + ".",
 		}
 	}
-	var soonest time.Time
-	var next *Observation
-	labels := map[string]int{}
-	pending := 0
-	for _, item := range ranked {
-		d := item.device
-		if !d.Available || d.Target <= d.Installed || len(item.reasons) == 0 {
-			continue
-		}
-		pending++
-		labels[item.reasons[0].label]++
-		if at := item.earliest(); at.After(now) && (next == nil || at.Before(soonest)) {
-			soonest, next = at, d
-		}
-	}
 	switch {
-	case next != nil:
+	case waits.first != nil:
 		return outlook{
-			headline: "Next update no earlier than " + when(now, soonest),
-			detail: next.Name + " is the first device whose waits end, unless it is used before then: any use restarts " +
-				"its quiet hour." + observing,
+			headline: "Next update no earlier than " + when(now, waits.at),
+			detail: cmp.Or(waits.first.Name, waits.first.Address) + " is the first device whose waits end, unless it " +
+				"is used before then: any use restarts its quiet hour." + observing,
 		}
-	case pending > 0:
-		causes := make([]string, 0, len(labels))
-		for _, label := range slices.Sorted(maps.Keys(labels)) {
-			causes = append(causes, fmt.Sprintf("%s (%d)", label, labels[label]))
-		}
+	case waits.count > 0:
 		return outlook{
 			headline: "No device can be updated yet",
-			detail: "Updates are available for " + plural(pending, "device") + ", but each is blocked by something Zota " +
-				"cannot time: " + strings.Join(causes, ", ") + ". Expand a device below to see what it needs." + observing,
+			detail: "Updates are available for " + plural(waits.count, "device") + ", but each is blocked by something " +
+				"Zota cannot time: " + waits.causes() + ". Expand a device below to see what it needs." + observing,
 		}
 	default:
 		return outlook{
@@ -780,6 +824,8 @@ func (e Event) describe() string {
 
 func (j *Journal) releases(m *Mesh, now time.Time, ranked []rankedDevice) []ReleaseRow {
 	type tally struct {
+		backlog
+
 		name, working     string
 		pending, eligible int
 	}
@@ -798,10 +844,11 @@ func (j *Journal) releases(m *Mesh, now time.Time, ranked []rankedDevice) []Rele
 		t.pending++
 		switch {
 		case working:
-			t.working = cmp.Or(d.Name, d.Address) + " is in progress. "
+			t.working = cmp.Or(d.Name, d.Address) + " is in progress."
 		case len(item.reasons) == 0:
 			t.eligible++
 		default:
+			t.add(item, now, j.Active)
 		}
 	}
 	rows := make([]ReleaseRow, 0, len(groups))
@@ -820,9 +867,16 @@ func (j *Journal) releases(m *Mesh, now time.Time, ranked []rankedDevice) []Rele
 			row.Outlook = "Held for review: " + holdText(m, r) + ". Nothing on this firmware starts until an operator " +
 				"resumes it."
 		case now.Before(r.Next()):
-			row.Outlook = "Observing the last verified upgrade until " + when(now, r.Next()) + "."
+			row.Outlook = strings.TrimSpace(t.working + " Observing the last verified upgrade until " +
+				when(now, r.Next()) + ".")
+		case t.eligible > 0:
+			standing := " eligible now."
+			if t.working != "" {
+				standing = " eligible and in line behind it."
+			}
+			row.Outlook = strings.TrimSpace(t.working + " " + plural(t.eligible, "device") + standing)
 		default:
-			row.Outlook = t.working + plural(t.eligible, "device") + " eligible now."
+			row.Outlook = strings.TrimSpace(t.working + " " + t.idle(now, "None eligible now"))
 		}
 		if total > 0 && r.Hold == "" {
 			row.Outlook += " The pauses between its devices add up to at least " + span(total) + "."
