@@ -109,8 +109,7 @@ func Run(ctx context.Context, w *Web, c Config) error {
 	for ctx.Err() == nil {
 		w.Set(Status{
 			Mode: c.Mode, Decision: "Connecting to MQTT", Updated: time.Now().UTC().Format(time.DateTime),
-			Detail: "Zota has no broker connection, so it sees no devices and starts nothing. Every device needs a " +
-				"new quiet hour once it reconnects.",
+			Detail: "Every device needs a new quiet hour once connected.",
 		})
 		err := session(ctx, w, c)
 		if !errors.Is(err, errLost) {

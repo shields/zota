@@ -73,7 +73,7 @@ func TestWeb(t *testing.T) {
 		`data-name="&lt;example&gt;"`, `data-eligible="true" data-update="true"`, `data-eligible="false" data-update="false"`,
 		"Version 20261203.1", "1 of 2 eligible", ">Eligible<", ">In use<", "release held", "output ON", "15 W", "+1 more",
 		`<p class="detail">&lt;why&gt;</p>`, "<li>silent</li></ul><small>and 2 more",
-		"<li>first</li></ol><small>and 3 more. One",
+		"<li>first</li></ol><small>and 3 more</small>",
 		"<code>key</code> · mismatch", "<strong>Example P</strong> · 1 verified<br>Observing",
 		`<li data-kind="verified"><time>2026-12-04 08:00</time><span><strong>prism</strong> · Verified</span></li>`,
 		`Earlier activity (1)</summary><ol class="history"><li data-kind=""><time>2026-12-03 08:00</time><span>Resumed<`,

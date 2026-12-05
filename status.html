@@ -166,7 +166,7 @@ limitations under the License.
 <body>
   <main>
     {{template "overview" .}}
-    <p id="connection" class="notice" role="status" hidden>Live connection interrupted. Reconnecting…</p>
+    <p id="connection" class="notice" role="status" hidden>Connection lost. Reconnecting…</p>
     {{template "activity" .}}
     <section aria-labelledby="queue-title">
       <div class="queue-title"><h2 id="queue-title">Rollout queue</h2><span id="matches" class="match-count" role="status"></span></div>
@@ -184,7 +184,7 @@ limitations under the License.
         </label>
       </div>
       {{template "inventory" .}}
-      <p id="no-matches" class="empty" hidden>No devices match these filters.</p>
+      <p id="no-matches" class="empty" hidden>No matching devices.</p>
     </section>
   </main>
   <script>
@@ -266,9 +266,9 @@ limitations under the License.
   {{if .Updated}}<p class="updated">Updated {{.Updated}} UTC</p>{{end}}
   {{if or .Waiting .Queue .Holds .Releases}}
   <div class="plan">
-    {{if .Waiting}}<section class="notice"><h2>Waiting for</h2><ul>{{range .Waiting}}<li>{{.}}</li>{{end}}</ul>{{if .WaitingMore}}<small>and {{.WaitingMore}} more, marked No report, Updating or Scheduled in the rollout queue</small>{{end}}</section>{{end}}
-    {{if .Queue}}<section class="notice"><h2>Up next</h2><ol>{{range .Queue}}<li>{{.}}</li>{{end}}</ol><small>{{if .QueueMore}}and {{.QueueMore}} more. {{end}}One device updates at a time. The order follows least recent use and can change.</small></section>{{end}}
-    {{if .Holds}}<section class="notice"><h2>Held releases</h2><ul>{{range .Holds}}<li><code>{{.Key}}</code> · {{.Reason}}</li>{{end}}</ul><small>After investigating, publish the key to zota/resume to resume a release.</small></section>{{end}}
+    {{if .Waiting}}<section class="notice"><h2>Waiting for</h2><ul>{{range .Waiting}}<li>{{.}}</li>{{end}}</ul>{{if .WaitingMore}}<small>and {{.WaitingMore}} more in the rollout queue</small>{{end}}</section>{{end}}
+    {{if .Queue}}<section class="notice"><h2>Up next</h2><ol>{{range .Queue}}<li>{{.}}</li>{{end}}</ol>{{if .QueueMore}}<small>and {{.QueueMore}} more</small>{{end}}</section>{{end}}
+    {{if .Holds}}<section class="notice"><h2>Held releases</h2><ul>{{range .Holds}}<li><code>{{.Key}}</code> · {{.Reason}}</li>{{end}}</ul><small>To resume a release, publish its key to zota/resume.</small></section>{{end}}
     {{if .Releases}}<section class="notice"><h2>Firmware rollouts</h2><ul>{{range .Releases}}<li><strong>{{.Name}}</strong> · {{.Progress}}<br>{{.Outlook}}</li>{{end}}</ul></section>{{end}}
   </div>
   {{end}}
@@ -285,7 +285,7 @@ limitations under the License.
     <ol class="history">{{range .History}}{{template "event" .}}{{end}}</ol>
     {{if .Older}}<details class="older" data-name="older-activity"><summary>Earlier activity ({{len .Older}})</summary><ol class="history">{{range .Older}}{{template "event" .}}{{end}}</ol></details>{{end}}
   </div>
-  {{else}}<p class="empty frame">Nothing recorded yet. Each request Zota makes and its result appear here.</p>{{end}}
+  {{else}}<p class="empty frame">No activity yet.</p>{{end}}
 </section>
 {{end}}
 
@@ -314,7 +314,7 @@ limitations under the License.
         <section><h3>Activity (UTC)</h3><dl class="facts">
           <dt>Quiet since</dt><dd>{{if .QuietSince}}{{.QuietSince}}{{else}}Awaiting report{{end}}</dd>
           {{if .QuietCause}}<dt>Triggered by</dt><dd>{{.QuietCause}}</dd>{{end}}
-          {{if .Next}}<dt>Eligible no earlier than</dt><dd>{{.Next}}</dd>{{end}}
+          {{if .Next}}<dt>Earliest eligible</dt><dd>{{.Next}}</dd>{{end}}
           {{if .Last}}<dt>Last action</dt><dd>{{.Last}}</dd>{{end}}
         </dl></section>
       </div>

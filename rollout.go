@@ -52,9 +52,9 @@ const (
 )
 
 var milestones = map[string]string{
-	scheduled:  "Schedule accepted; waiting for the device to check in",
-	updating:   "Firmware transfer started",
-	recovering: "New firmware installed; verifying that the device came back",
+	scheduled:  "Schedule accepted",
+	updating:   "Transfer started",
+	recovering: "Installed; verifying",
 }
 
 // Attempt is recorded before sending any request that can start firmware transfer.
@@ -245,7 +245,7 @@ func (j *Journal) abandon(now time.Time, reason string) {
 }
 
 func (j *Journal) yield(now time.Time) {
-	j.note(now, j.Active.Address, "", "Schedule canceled to make way for a mains-powered device")
+	j.note(now, j.Active.Address, "", "Schedule canceled for a mains device")
 	j.Cooldowns[j.Active.Address] = now.Add(yieldDelay)
 	j.Active = nil
 }
@@ -297,7 +297,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 		switch a.Stage {
 		case checking:
 			if now.Sub(a.Since) > preflightLimit {
-				j.cooldown(now, "No fresh report within a minute of the preflight request")
+				j.cooldown(now, "No report within a minute of preflight")
 			}
 		case scheduled, canceling:
 			if !d.Reported {
@@ -306,7 +306,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 			if now.Sub(a.Since) < patience {
 				if j.yielding(m, now) && now.Sub(a.ReadAt) >= time.Minute {
 					a.Yield = true
-					return j.unschedule(now, tx, "A mains-powered device is ready; asked Zigbee2MQTT to cancel the schedule")
+					return j.unschedule(now, tx, "Mains device ready; asked Zigbee2MQTT to cancel the schedule")
 				}
 				return nil
 			}
@@ -445,11 +445,11 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		}
 		reason := d.Reason(now, j.release(a.Release), j.Cooldowns[d.Address])
 		if reason != "" || meshBusy(m) || d.Key() != a.Release {
-			j.abandon(now, cmp.Or(reason, "another device became busy or the firmware target changed"))
+			j.abandon(now, cmp.Or(reason, "another device busy or firmware target changed"))
 			return nil
 		}
 		if d.Restore != cmp.Or(a.ExpectedRestore, previous) || d.Output != a.Expected {
-			j.abandon(now, "the output or restart setting changed during the check")
+			j.abandon(now, "output or restore setting changed")
 			return nil
 		}
 		if a.Expected == "ON" && !a.ReadPower {
@@ -526,7 +526,7 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any, now 
 		return
 	}
 	if a.Stage == checking {
-		j.abandon(now, "the device was used during the check")
+		j.abandon(now, "device used")
 		return
 	}
 	state := stringValue(fields[stateField])
@@ -561,11 +561,11 @@ func (m *Mesh) name(address string) string {
 	return address
 }
 
-func plural(n int, noun string) string {
+func deviceCount(n int) string {
 	if n == 1 {
-		return "1 " + noun
+		return "1 device"
 	}
-	return strconv.Itoa(n) + " " + noun + "s"
+	return strconv.Itoa(n) + " devices"
 }
 
 func clip(items []string, limit int) ([]string, int) {
@@ -609,13 +609,13 @@ func when(now, t time.Time) string {
 	return clock(now, t) + " (" + span(now.Sub(t)) + " ago)"
 }
 
-const promptly = "Zota acts at its next check"
+const promptly = "acts at its next check"
 
 func expiry(now, at time.Time, condition, action, overdue string) string {
 	if at.After(now) {
-		return "If " + condition + " by " + when(now, at) + ", Zota " + action + "."
+		return "If " + condition + " by " + when(now, at) + ", " + action + "."
 	}
-	return "The deadline passed at " + when(now, at) + "; " + overdue + "."
+	return "Overdue since " + when(now, at) + "; " + overdue + "."
 }
 
 func (a *Attempt) outlook(m *Mesh, now time.Time) outlook {
@@ -626,19 +626,15 @@ func (a *Attempt) outlook(m *Mesh, now time.Time) outlook {
 		a.describe(&o, d, now)
 	} else {
 		o.headline = name + " left the inventory during its update"
-		o.detail = "Zota keeps the operation open in case the device returns. " +
-			expiry(now, a.Since.Add(patience), "it is still missing", "holds the release for review and moves on", promptly)
+		o.detail = "Kept open in case it returns. " +
+			expiry(now, a.Since.Add(patience), "still missing", "holds the release and moves on", promptly)
 	}
 	if d != nil && a.Owned && a.Stage == scheduled {
-		o.detail += " Zota updates one device at a time, but an unused schedule gives way: when a mains-powered " +
-			"device is eligible and no other device is updating, scheduled or still unreported, Zota cancels this " +
-			"schedule, updates that device and schedules " + name + " again later."
-		return o
+		o.detail += " Yields to an eligible mains device, then is rescheduled."
 	}
 	if a.Yield {
 		o.brief = "starts once the schedule for " + name + " is canceled"
 	}
-	o.detail += " Zota updates one device at a time, so nothing else starts until this is settled."
 	return o
 }
 
@@ -649,59 +645,51 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 	switch a.Stage {
 	case checking:
 		o.headline = "Checking " + name + " before its update"
-		o.detail = "Zota asked " + name + " for a fresh report of its output and restart setting, and requests " +
-			firmware + " when it arrives. " +
-			expiry(now, a.Since.Add(preflightLimit), "no report arrives", "leaves "+name+" alone for 7 days", promptly)
+		o.detail = "Asked for a fresh output and restore setting report before requesting " + firmware + ". " +
+			expiry(now, a.Since.Add(preflightLimit), "none", "skips "+name+" for 7 days", promptly)
 	case sent:
 		operation := "install"
 		if !d.Actuator {
 			operation = opSchedule
 		}
 		o.headline = "Waiting for Zigbee2MQTT to " + operation + " " + firmware + " on " + name
-		o.detail = "Zota sent the request at " + clock(now, a.Since) + ". " +
-			expiry(now, limit, "nothing is confirmed", "holds the release for review",
-				"Zota holds the release once "+name+" reports neither an update in progress nor a schedule")
+		o.detail = "Requested " + clock(now, a.Since) + ". " +
+			expiry(now, limit, "unconfirmed", "holds the release",
+				"holds the release once "+name+" reports neither an update nor a schedule")
 	case scheduled:
 		o.headline = "Waiting for " + name + " to collect its update"
-		o.detail = name + " has been scheduled for " + firmware + " since " + when(now, a.Since) +
-			" and downloads it the next time it checks in, which Zota cannot predict. " +
-			expiry(now, limit, "the download has not started", "cancels the schedule and retries "+name+" after 7 days",
-				"Zota acts once "+name+" reports its update status")
+		o.detail = "Scheduled for " + firmware + " since " + when(now, a.Since) + "; downloads at its next check-in. " +
+			expiry(now, limit, "not started", "cancels the schedule and retries "+name+" in 7 days",
+				"acts once "+name+" reports its update status")
 	case canceling:
 		o.headline = "Canceling the unused schedule for " + name
-		o.detail = name + " did not collect " + firmware + " within 48 hours. Zota asked Zigbee2MQTT to remove the " +
-			"schedule at " + clock(now, a.ReadAt) + " and repeats the request every hour until it is confirmed. " +
-			name + " is then retried after 7 days."
+		o.detail = "Not collected within 48 h. Cancel requested " + clock(now, a.ReadAt) +
+			", repeated hourly until confirmed. Retries " + name + " in 7 days."
 		if a.Yield {
-			o.detail = "A mains-powered device became eligible, so Zota asked Zigbee2MQTT to remove the schedule at " +
-				clock(now, a.ReadAt) + " and repeats the request every minute until it is confirmed. The " +
-				"mains-powered device starts once " + name + " reports the schedule gone, and " + name +
-				" is scheduled again later, no sooner than an hour after the cancellation."
+			o.detail = "A mains device is eligible. Cancel requested " + clock(now, a.ReadAt) +
+				", repeated every minute until confirmed. " + name + " is rescheduled at least 1 h later."
 		}
 		if a.Refusal != "" {
-			o.detail += " Zigbee2MQTT refused the last request: " + a.Refusal + "."
+			o.detail += " Last request refused: " + a.Refusal + "."
 		}
 	case recovering:
-		proof := "a fresh report from " + name
+		proof := "a fresh report"
 		if d.Actuator {
-			proof += " that shows its output and restart setting as they were"
+			proof += " showing its earlier output and restore setting"
 		}
 		o.headline = "Verifying " + name + " after its update"
-		o.detail = "The new firmware is installed. Zota is waiting for " + proof + ". " +
-			expiry(now, a.Since.Add(recoveryLimit(d)), "that has not arrived", "holds the release for review", promptly)
+		o.detail = "Installed. Waiting for " + proof + ". " +
+			expiry(now, a.Since.Add(recoveryLimit(d)), "none", "holds the release", promptly)
 		if d.Actuator && a.Uncertain {
-			o.detail += " Zota reconnected or saw a command without an explicit ON or OFF, so it no longer knows which " +
-				"output " + name + " should have. It can verify only after " + name +
-				" receives an explicit ON or OFF command."
+			o.detail += " Expected output unknown after a reconnect or ambiguous command; " + name +
+				" needs an explicit ON or OFF command."
 		}
 	default:
-		origin := ""
-		if !a.Owned {
-			origin = "This update started outside Zota. "
-		}
 		o.headline = strings.TrimSpace("Updating " + name + " " + d.Progress)
-		o.detail = "The transfer of " + firmware + " is under way and can take from minutes to hours. " + origin +
-			"Zota then verifies that " + name + " came back."
+		o.detail = "Installing " + firmware + "."
+		if !a.Owned {
+			o.detail += " Started outside Zota."
+		}
 	}
 }
 
@@ -716,17 +704,17 @@ func (m *Mesh) stalled() outlook {
 		name := cmp.Or(d.Name, d.Address)
 		switch {
 		case d.Phase == updating:
-			o.waiting = append(o.waiting, name+" · "+strings.TrimSpace("updating "+d.Progress)+", not tracked by Zota")
+			o.waiting = append(o.waiting, name+" · "+strings.TrimSpace("updating "+d.Progress)+", untracked")
 			occupied++
 		case d.Phase == scheduled:
-			o.waiting = append(o.waiting, name+" · has a scheduled update that Zota is not tracking")
+			o.waiting = append(o.waiting, name+" · scheduled, untracked")
 			occupied++
 		case d.silent():
 			state := ""
 			if !d.Online {
-				state = ", and is offline or unconfirmed"
+				state = ", offline or unconfirmed"
 			}
-			o.waiting = append(o.waiting, name+" · has not reported on this connection"+state)
+			o.waiting = append(o.waiting, name+" · no report"+state)
 			silent++
 		default:
 			continue
@@ -739,23 +727,21 @@ func (m *Mesh) stalled() outlook {
 	case occupied == 0 && total == 1:
 		o.headline = "Waiting for " + first + " to report"
 	case occupied == 0:
-		o.headline = "Waiting for " + plural(total, "device") + " to report"
+		o.headline = "Waiting for " + deviceCount(total) + " to report"
 	case total == 1:
 		o.headline = "Waiting for " + first + "'s update"
 	default:
-		o.headline = "Waiting for " + plural(total, "device")
+		o.headline = "Waiting for " + deviceCount(total)
 	}
 	o.brief = "w" + o.headline[1:]
+	var needs []string
 	if silent > 0 {
-		o.detail = "Zota starts nothing until every OTA-capable device has reported its state on this connection, " +
-			"so that it cannot overlap an update it has not seen. Zigbee2MQTT publishes a device's state when the " +
-			"device reports or changes, so no time can be predicted, and a device that stays silent blocks every update."
+		needs = append(needs, "every OTA-capable device reports")
 	}
 	if occupied > 0 {
-		o.detail = strings.TrimSpace(o.detail + " Zota starts nothing while any device is updating or has a " +
-			"scheduled update. It resumes when that device reports that it has finished or its schedule is removed " +
-			"in Zigbee2MQTT. No time can be predicted.")
+		needs = append(needs, "untracked updates finish or are unscheduled in Zigbee2MQTT")
 	}
+	o.detail = "Nothing starts until " + strings.Join(needs, " and ") + "."
 	return o
 }
 
@@ -795,8 +781,7 @@ func (b *backlog) idle(now time.Time, subject string) string {
 	}
 	text := subject + ": " + b.causes() + "."
 	if b.first != nil {
-		text += " The first, " + cmp.Or(b.first.Name, b.first.Address) + ", is eligible no earlier than " +
-			when(now, b.at) + "."
+		text += " Earliest: " + cmp.Or(b.first.Name, b.first.Address) + " at " + when(now, b.at) + "."
 	}
 	return text
 }
@@ -820,65 +805,53 @@ func (j *Journal) outlook(m *Mesh, v View, now time.Time, ranked []rankedDevice,
 	case !m.Ready():
 		return outlook{
 			headline: "Waiting for Zigbee2MQTT", brief: "waiting for Zigbee2MQTT",
-			detail: "Zigbee2MQTT is offline or has not published its device and group lists. Zota starts nothing " +
-				"until it has, and each device then needs a new quiet hour. No time can be predicted.",
+			detail: "Offline, or device and group lists not published yet. Every device then needs a new quiet hour.",
 		}
 	case !v.Synced:
 		return outlook{
 			headline: "Restoring the saved checkpoint", brief: "waiting for the saved checkpoint",
-			detail: "Apply mode starts nothing until the broker has replayed zota/state and echoed Zota's marker on " +
-				"zota/sync. This normally takes seconds. If it lasts, check the broker's access rules for those topics.",
+			detail: "Waiting for the broker to replay zota/state and echo zota/sync. If this lasts, check the broker's " +
+				"access rules for those topics.",
 		}
 	case j.Active != nil:
 		o := j.Active.outlook(m, now)
-		behind := waits.idle(now, "No other device is eligible now")
-		if len(queue) > 0 {
-			behind = "Behind it: " + plural(len(queue), "eligible device") + ", listed under Up next."
+		if len(queue) == 0 {
+			o.detail = strings.TrimSpace(o.detail + " " + waits.idle(now, "Nothing else eligible"))
 		}
-		o.detail = strings.TrimSpace(o.detail + " " + behind)
 		return o
 	default:
 	}
 	observing := ""
 	if v.Mode != applyMode {
-		observing = " This instance is in observe mode and starts nothing itself."
+		observing = " Observe mode starts nothing."
 	}
 	if o := m.stalled(); o.headline != "" {
 		o.detail += observing
 		return o
 	}
 	if len(queue) > 0 && v.Mode == applyMode {
-		return outlook{
-			headline: "Starting " + queue[0].Name, brief: "starting within a second",
-			detail: "Nothing is in the way. Zota requests the update at its next check, within a second.",
-		}
+		return outlook{headline: "Starting " + queue[0].Name, brief: "starting now"}
 	}
 	if len(queue) > 0 {
 		return outlook{
-			headline: "Observe mode: " + queue[0].Name + " would be next", brief: "observe mode starts nothing",
-			detail: "This instance only watches and never starts an update. Run Zota with ZOTA_MODE=apply to update the " +
-				plural(len(queue), "eligible device") + ".",
+			headline: queue[0].Name + " would be next", brief: "observe mode starts nothing",
+			detail: "Set ZOTA_MODE=apply to start updates.",
 		}
 	}
 	switch {
 	case waits.first != nil:
 		return outlook{
-			headline: "Next update no earlier than " + when(now, waits.at),
-			detail: cmp.Or(waits.first.Name, waits.first.Address) + " is the first device whose waits end, unless it " +
-				"is used before then: any use restarts its quiet hour." + observing,
+			headline: "Earliest update: " + when(now, waits.at),
+			detail: "First: " + cmp.Or(waits.first.Name, waits.first.Address) + ". Any use restarts its quiet hour." +
+				observing,
 		}
 	case waits.count > 0:
 		return outlook{
 			headline: "No device can be updated yet",
-			detail: "Updates are available for " + plural(waits.count, "device") + ", but each is blocked by something " +
-				"Zota cannot time: " + waits.causes() + ". Expand a device below to see what it needs." + observing,
+			detail:   "Blocked with no end time: " + waits.causes() + "." + observing,
 		}
 	default:
-		return outlook{
-			headline: "No updates available",
-			detail: "No device reports firmware newer than what it runs. Zigbee2MQTT checks for new firmware on its " +
-				"own schedule, and once a day Zota asks one mains-powered device whose update status is unknown." + observing,
-		}
+		return outlook{headline: "No updates available"}
 	}
 }
 
@@ -889,7 +862,7 @@ func (e Event) describe() string {
 	return e.Text
 }
 
-func (j *Journal) releases(m *Mesh, now time.Time, ranked []rankedDevice) []ReleaseRow {
+func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 	type tally struct {
 		backlog
 
@@ -911,7 +884,7 @@ func (j *Journal) releases(m *Mesh, now time.Time, ranked []rankedDevice) []Rele
 		t.pending++
 		switch {
 		case working:
-			t.working = cmp.Or(d.Name, d.Address) + " is in progress."
+			t.working = cmp.Or(d.Name, d.Address) + " in progress."
 		case len(item.reasons) == 0:
 			t.eligible++
 		default:
@@ -931,22 +904,20 @@ func (j *Journal) releases(m *Mesh, now time.Time, ranked []rankedDevice) []Rele
 		}
 		switch {
 		case r.Hold != "":
-			row.Outlook = "Held for review: " + holdText(m, r) + ". Nothing on this firmware starts until an operator " +
-				"resumes it."
+			row.Outlook = "Held for review."
 		case now.Before(r.Next()):
-			row.Outlook = strings.TrimSpace(t.working + " Observing the last verified upgrade until " +
-				when(now, r.Next()) + ".")
+			row.Outlook = strings.TrimSpace(t.working + " Observing until " + when(now, r.Next()) + ".")
 		case t.eligible > 0:
-			standing := " eligible now."
+			standing := " eligible."
 			if t.working != "" {
-				standing = " eligible and in line behind it."
+				standing = " eligible, queued behind it."
 			}
-			row.Outlook = strings.TrimSpace(t.working + " " + plural(t.eligible, "device") + standing)
+			row.Outlook = strings.TrimSpace(t.working + " " + deviceCount(t.eligible) + standing)
 		default:
-			row.Outlook = strings.TrimSpace(t.working + " " + t.idle(now, "None eligible now"))
+			row.Outlook = strings.TrimSpace(t.working + " " + t.idle(now, "None eligible"))
 		}
 		if total > 0 && r.Hold == "" {
-			row.Outlook += " The pauses between its devices add up to at least " + span(total) + "."
+			row.Outlook += " Pauses total at least " + span(total) + "."
 		}
 		rows = append(rows, row)
 	}
@@ -991,7 +962,7 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 	for i, d := range queue {
 		place := "Next in line: " + o.brief
 		if i > 0 {
-			place = "In line behind " + plural(i, "eligible device")
+			place = "Behind " + deviceCount(i)
 		}
 		places[d.Address] = []string{place}
 		line := fmt.Sprintf("%s · firmware %d → %d", d.Name, d.Installed, d.Target)
@@ -1012,7 +983,7 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 			s.Holds = append(s.Holds, HoldRow{Key: key, Reason: holdText(m, *r)})
 		}
 	}
-	s.Releases = j.releases(m, now, ranked)
+	s.Releases = j.releases(now, ranked)
 
 	latest := map[string]string{}
 	for _, e := range slices.Backward(j.History) {
@@ -1067,9 +1038,9 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 				row.Eligibility, row.Reasons[0] = "Up to date", "Firmware up to date"
 			}
 		}
-		standing := "Update available · quiet for at least 1h"
+		standing := "Update available · quiet for 1 h or more"
 		if d.Output == "ON" {
-			standing = "Metered standby at or below 0.5 W for at least 1h"
+			standing = "Standby load at most 0.5 W for 1 h or more"
 		}
 		switch {
 		case a != nil && d.Address == a.Address:
@@ -1080,14 +1051,13 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 			continue
 		case d.Phase == updating:
 			row.Decision, row.Eligibility = strings.TrimSpace("updating "+d.Progress), "Updating"
-			row.Reasons = append([]string{row.Decision + " · every other update waits until it finishes"}, row.Reasons...)
+			row.Reasons = append([]string{row.Decision + " · blocks every other update"}, row.Reasons...)
 		case d.Phase == scheduled:
 			row.Decision, row.Eligibility = scheduled, "Scheduled"
-			row.Reasons = append([]string{"scheduled · every other update waits until it finishes"}, row.Reasons...)
+			row.Reasons = append([]string{"scheduled · blocks every other update"}, row.Reasons...)
 		case d.silent():
 			row.Eligibility = "No report"
-			row.Reasons = append([]string{"no report on this connection · every update waits until it reports"},
-				row.Reasons...)
+			row.Reasons = append([]string{"no report yet · blocks every update"}, row.Reasons...)
 		case len(item.reasons) == 0:
 			row.Reasons = slices.Concat(places[d.Address], []string{standing})
 		default:
