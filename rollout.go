@@ -48,6 +48,7 @@ const (
 	preflightLimit = time.Minute
 	patience       = 48 * time.Hour
 	retryDelay     = 7 * 24 * time.Hour
+	yieldDelay     = time.Hour
 )
 
 var milestones = map[string]string{
@@ -59,10 +60,12 @@ var milestones = map[string]string{
 // Attempt is recorded before sending any request that can start firmware transfer.
 type Attempt struct {
 	Address, Release, Stage, Transaction, Expected string
+	Refusal                                        string
 	Target                                         uint32
 	Started, Since, ReadAt                         time.Time
 	Owned                                          bool
 	Uncertain                                      bool
+	Yield                                          bool
 	ReadState, ReadRestore                         bool
 	ExpectedRestore                                string
 	ReadPower                                      bool
@@ -241,8 +244,40 @@ func (j *Journal) abandon(now time.Time, reason string) {
 	j.Active = nil
 }
 
+func (j *Journal) yield(now time.Time) {
+	j.note(now, j.Active.Address, "", "Schedule canceled to make way for a mains-powered device")
+	j.Cooldowns[j.Active.Address] = now.Add(yieldDelay)
+	j.Active = nil
+}
+
+func (j *Journal) unschedule(now time.Time, tx, text string) *Request {
+	a := j.Active
+	a.ReadAt, a.Stage, a.Transaction = now, canceling, tx
+	j.note(now, a.Address, "", text)
+	return command(a, "unschedule")
+}
+
+func (j *Journal) preempted(m *Mesh, now time.Time) bool {
+	for _, d := range m.Devices {
+		if d.Address != j.Active.Address && (d.occupied() || d.silent()) {
+			return false
+		}
+	}
+	for _, item := range j.rankedDevices(m, now) {
+		if item.device.Address != j.Active.Address {
+			return len(item.reasons) == 0 && item.device.PowerSource != battery
+		}
+	}
+	return false
+}
+
+func (j *Journal) yielding(m *Mesh, now time.Time) bool {
+	a := j.Active
+	return a != nil && a.Owned && (a.Yield || a.Stage == scheduled && j.preempted(m, now))
+}
+
 func (j *Journal) advance(now time.Time, stage string) {
-	j.Active.Stage = stage
+	j.Active.Stage, j.Active.Yield, j.Active.Refusal = stage, false, ""
 	j.note(now, j.Active.Address, "", milestones[stage])
 }
 
@@ -265,19 +300,23 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 				j.cooldown(now, "No fresh report within a minute of the preflight request")
 			}
 		case scheduled, canceling:
-			if !d.Reported || now.Sub(a.Since) < patience {
+			if !d.Reported {
 				return nil
 			}
+			if now.Sub(a.Since) < patience {
+				if j.yielding(m, now) && now.Sub(a.ReadAt) >= time.Minute {
+					a.Yield = true
+					return j.unschedule(now, tx, "A mains-powered device is ready; asked Zigbee2MQTT to cancel the schedule")
+				}
+				return nil
+			}
+			a.Yield = false
 			if d.Phase == idle && d.Installed != a.Target {
 				j.cooldown(now, fmt.Sprintf("Schedule ended without installing firmware %d", a.Target))
 				return nil
 			}
 			if a.Owned && (d.Phase == scheduled || d.Phase == available) && now.Sub(a.ReadAt) >= time.Hour {
-				a.ReadAt = now
-				a.Stage = canceling
-				a.Transaction = tx
-				j.note(now, a.Address, "", "Schedule unused for 48 hours; asked Zigbee2MQTT to cancel it")
-				return command(a, "unschedule")
+				return j.unschedule(now, tx, "Schedule unused for 48 hours; asked Zigbee2MQTT to cancel it")
 			}
 		case recovering:
 			if now.Sub(a.Since) >= recoveryLimit(d) {
@@ -339,7 +378,13 @@ func (j *Journal) Response(op, status, tx string, now time.Time) {
 	}
 	switch op {
 	case "unschedule":
-		if a.Stage == canceling && status == "ok" {
+		switch {
+		case a.Stage != canceling:
+		case status != "ok":
+			a.Refusal = status
+		case a.Yield:
+			j.yield(now)
+		default:
 			j.cooldown(now, "Unused schedule canceled")
 		}
 	case opSchedule, "update":
@@ -426,6 +471,9 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 			}
 		case d.Phase == scheduled && a.Stage == sent:
 			j.advance(now, scheduled)
+		case d.Phase == scheduled && a.Stage == updating && a.Owned && d.PowerSource == battery:
+			a.Stage = scheduled
+			j.note(now, a.Address, "", "Transfer stopped early; the schedule remains")
 		case !retained && before.Phase == updating && d.Phase == available && d.Installed != a.Target:
 			if a.Owned && d.PowerSource == battery {
 				a.Stage = scheduled
@@ -573,12 +621,22 @@ func expiry(now, at time.Time, condition, action, overdue string) string {
 func (a *Attempt) outlook(m *Mesh, now time.Time) outlook {
 	name := m.name(a.Address)
 	o := outlook{brief: "waiting for " + name}
-	if d := m.Devices[a.Address]; d != nil {
+	d := m.Devices[a.Address]
+	if d != nil {
 		a.describe(&o, d, now)
 	} else {
 		o.headline = name + " left the inventory during its update"
 		o.detail = "Zota keeps the operation open in case the device returns. " +
 			expiry(now, a.Since.Add(patience), "it is still missing", "holds the release for review and moves on", promptly)
+	}
+	if d != nil && a.Owned && a.Stage == scheduled {
+		o.detail += " Zota updates one device at a time, but an unused schedule gives way: when a mains-powered " +
+			"device is eligible and no other device is updating, scheduled or still unreported, Zota cancels this " +
+			"schedule, updates that device and schedules " + name + " again later."
+		return o
+	}
+	if a.Yield {
+		o.brief = "starts once the schedule for " + name + " is canceled"
 	}
 	o.detail += " Zota updates one device at a time, so nothing else starts until this is settled."
 	return o
@@ -614,6 +672,15 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 		o.detail = name + " did not collect " + firmware + " within 48 hours. Zota asked Zigbee2MQTT to remove the " +
 			"schedule at " + clock(now, a.ReadAt) + " and repeats the request every hour until it is confirmed. " +
 			name + " is then retried after 7 days."
+		if a.Yield {
+			o.detail = "A mains-powered device became eligible, so Zota asked Zigbee2MQTT to remove the schedule at " +
+				clock(now, a.ReadAt) + " and repeats the request every minute until it is confirmed. The " +
+				"mains-powered device starts once " + name + " reports the schedule gone, and " + name +
+				" is scheduled again later, no sooner than an hour after the cancellation."
+		}
+		if a.Refusal != "" {
+			o.detail += " Zigbee2MQTT refused the last request: " + a.Refusal + "."
+		}
 	case recovering:
 		proof := "a fresh report from " + name
 		if d.Actuator {
@@ -916,7 +983,7 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 		count int
 	}
 	ahead := map[string]predecessor{}
-	if a != nil {
+	if a != nil && !j.yielding(m, now) {
 		ahead[a.Release] = predecessor{m.name(a.Address), 1}
 	}
 	places := map[string][]string{}

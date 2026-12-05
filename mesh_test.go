@@ -66,6 +66,9 @@ func TestStandbySwitch(t *testing.T) {
 		row.QuietCause != "Standby load changed" || row.UpdateAvailable || row.Eligibility != "Up to date" {
 		t.Fatal(row)
 	}
+	if send(d.Name, `{"update":{"state":"idle","installed_version":1,"latest_version":2}}`); !d.Available {
+		t.Fatal(d)
+	}
 	send(d.Name, `{"update":{"state":"available","installed_version":1,"latest_version":2}}`)
 	for _, sample := range []struct{ value, reason string }{
 		{"null", "standby power unknown"}, {"-1", "standby power unknown"}, {"0.501", "load exceeds 0.5 W"}, {"0.5", ""},
