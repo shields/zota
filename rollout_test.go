@@ -355,7 +355,7 @@ func TestActiveOutlook(t *testing.T) {
 	}{
 		{"a", checking, "Checking na before its update", "Overdue since 07:01 UTC (59 min ago); acts at", false, false},
 		{"a", sent, "Waiting for Zigbee2MQTT to install firmware 2 on na", "2026-12-06 07:00 UTC (in 47 h)", false, false},
-		{"b", sent, "Waiting for Zigbee2MQTT to schedule firmware 2 on nb", "holds the release", false, false},
+		{"b", sent, "Waiting for Zigbee2MQTT to schedule firmware 2 on nb", "skips nb for 7 days", false, false},
 		{"b", scheduled, "Waiting for nb to collect its update", "since 07:00 UTC (1 h ago); downloads", false, false},
 		{"b", scheduled, "Waiting for nb to collect its update", "retries nb in 7 days", false, false},
 		{"b", canceling, "Canceling the unused schedule for nb", "Cancel requested 08:00 UTC, repeated hourly", false, false},
@@ -644,16 +644,39 @@ func TestRecoveryFailures(t *testing.T) {
 	if j.Active != nil {
 		t.Fatal(j)
 	}
+	d.Offline = true
 	stale(sent)
 	tick()
-	if j.Releases["firmware"].Hold == "" {
-		t.Fatal(j)
+	if j.Active != nil || len(j.Releases) != 0 || !j.Cooldowns["x"].After(now) {
+		t.Fatal("uninstalled firmware held the release", j)
 	}
-	stale(recovering)
+	clear(j.Cooldowns)
+	d.Offline = false
+	stale(updating)
 	tick()
-	if !strings.Contains(j.Releases["firmware"].Hold, "deadline") {
-		t.Fatal(j)
+	if j.Active != nil || len(j.Releases) != 0 || !j.Cooldowns["x"].After(now) {
+		t.Fatal("transfer on an online device held the release", j)
 	}
+	clear(j.Cooldowns)
+	for _, tc := range []struct {
+		stage, reason string
+		offline       bool
+		phase         string
+	}{
+		{updating, "offline since its transfer", true, ""},
+		{updating, "offline since its transfer", true, updating},
+		{recovering, "offline since installing", true, ""},
+		{recovering, "no report since installing", false, ""},
+	} {
+		d.Offline, d.Phase = tc.offline, tc.phase
+		stale(tc.stage)
+		tick()
+		if hold := j.Releases["firmware"].Hold; j.Active != nil || hold != "x: "+tc.reason {
+			t.Fatal(tc, hold)
+		}
+		delete(j.Releases, "firmware")
+	}
+	d.Offline, d.Phase = false, ""
 	stale(sent)
 	j.Response("schedule", "error", "", now)
 	if j.Active != nil {
@@ -669,7 +692,10 @@ func TestRecoveryFailures(t *testing.T) {
 	stale(sent)
 	j.Active.Address = "removed"
 	tick()
-	j.Active = nil
+	if j.Active != nil || len(j.Releases) != 0 ||
+		j.History[len(j.History)-1].Text != "Left the inventory during its update; not verified" {
+		t.Fatal("removal held the release", j)
+	}
 	before := *d
 	d.Phase = updating
 	j.Report(&m, d, before, report, now)
@@ -709,6 +735,7 @@ func TestRecoveryFailures(t *testing.T) {
 	j.Active.Target = 8
 	j.Active.Since = now.Add(-time.Minute)
 	j.Active.ReadAt = now
+	j.Active.ExpectedRestore = previous
 	d.Restore = "on"
 	j.Report(&m, d, before, report, d.LastSeen)
 	if !strings.Contains(j.Releases["firmware"].Hold, "restore") {
@@ -826,7 +853,131 @@ func TestUncertainRecovery(t *testing.T) {
 		t.Fatal("unobserved time counted against recovery", j.Releases)
 	}
 	now = now.Add(30 * time.Minute)
-	if j.Tick(&m, now, "tx"); j.Active != nil || j.Releases[d.Key()].Hold != "a: recovery deadline expired" {
+	if j.Tick(&m, now, "tx"); j.Active != nil || j.Releases[d.Key()].Hold != "a: no reply to the state and restore read" {
 		t.Fatal(j.Releases)
+	}
+}
+
+func TestHoldPolicy(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	d := &Observation{
+		Name: "lamp", Address: "a", Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+		Supported: true, Online: true, Reported: true, PowerSource: "Mains (single phase)",
+		Actuator: true, RestoreProperty: "power_on_behavior", Restore: previous, Output: "OFF", Phase: updating,
+	}
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d},
+		routes: map[string][]string{"a": {"a"}},
+	}
+	readback := ReportEvent{Fields: map[string]any{stateField: "OFF", d.RestoreProperty: previous}}
+	key := d.Key()
+	attempt := func(stage string) *Journal {
+		j := new(NewJournal())
+		j.Active = &Attempt{
+			Address: "a", Release: key, Stage: stage, Expected: "OFF", ExpectedRestore: previous, Target: 2,
+			Since: now, Owned: true,
+		}
+		return j
+	}
+
+	j := attempt(updating)
+	before := *d
+	d.Installed, d.Target, d.Phase = 2, 3, available
+	j.Report(&m, d, before, readback, now)
+	if j.Active.Stage != recovering {
+		t.Fatal("newer release hid the installed target", j.Active)
+	}
+	now = now.Add(time.Minute)
+	if req := j.Tick(&m, now, "tx"); req == nil || req.Topic != "a/get" {
+		t.Fatal(req)
+	}
+	j.UserCommand(&m, "a/set", map[string]any{stateField: "OFF"}, now)
+	if a := j.Active; !a.ReadAt.IsZero() || a.ReadState || a.ReadRestore {
+		t.Fatal("command kept a read sent before it", a)
+	}
+	now = now.Add(time.Second)
+	d.LastSeen = now
+	j.Report(&m, d, *d, readback, now)
+	if j.Active == nil {
+		t.Fatal("verified on a read sent before the command")
+	}
+	now = now.Add(time.Second)
+	if req := j.Tick(&m, now, "tx"); req == nil || req.Topic != "a/get" {
+		t.Fatal("no fresh read after the command", req)
+	}
+	now = now.Add(time.Second)
+	d.LastSeen = now
+	j.Report(&m, d, *d, readback, now)
+	if j.Active != nil || !j.Releases[key].Recovered["a"] {
+		t.Fatal(j.Releases)
+	}
+
+	for _, tc := range []struct {
+		reason         string
+		installed      uint32
+		online, report bool
+		actuator       bool
+	}{
+		{"reports firmware 1, not 2", 1, true, true, true},
+		{"not verified by the recovery deadline", 2, false, true, false},
+	} {
+		d.Installed, d.Phase, d.Online, d.Actuator = tc.installed, idle, tc.online, tc.actuator
+		j = attempt(recovering)
+		d.LastSeen = now.Add(time.Second)
+		if j.Tick(&m, now.Add(time.Hour), "tx"); j.Releases[key].Hold != "a: "+tc.reason {
+			t.Fatal(tc, j.Releases)
+		}
+	}
+
+	d.Online, d.Actuator = true, true
+	j = attempt(recovering)
+	j.Tick(&m, now, "tx")
+	j.UserCommand(&m, "a/set", map[string]any{"brightness": float64(10)}, now)
+	if a := j.Active; a.ReadAt.IsZero() || !a.Uncertain {
+		t.Fatal("ambiguous command restarted the read", a)
+	}
+
+	for _, tc := range []struct {
+		output, restore, property, after string
+	}{
+		{"", "", "", ""},
+		{"OFF", "on", "power_on_behavior", "on"},
+	} {
+		j = new(NewJournal())
+		d.Installed, d.Target, d.Phase, d.Output, d.Restore, d.RestoreProperty = 1, 2, available, tc.output,
+			tc.restore, tc.property
+		d.Available = true
+		before := *d
+		d.Phase = updating
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+		d.Installed, d.Phase, d.Restore = 2, idle, tc.after
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+		now = now.Add(time.Minute)
+		req := j.Tick(&m, now, "tx")
+		if (req != nil) != (tc.property != "") {
+			t.Fatal("read without anything to compare", tc, req)
+		}
+		now = now.Add(time.Second)
+		d.LastSeen = now
+		fields := map[string]any{"linkquality": float64(1)}
+		if tc.property != "" {
+			fields = map[string]any{stateField: tc.output, tc.property: tc.after}
+		}
+		j.Report(&m, d, *d, ReportEvent{Fields: fields}, now)
+		if r := j.Releases[before.Key()]; j.Active != nil || r == nil || r.Hold != "" || !r.Recovered["a"] {
+			t.Fatal("manual update without a known restore setting held", tc, j.Releases, j.Active)
+		}
+	}
+}
+
+func TestLowercaseCommand(t *testing.T) {
+	t.Parallel()
+	m := Mesh{routes: map[string][]string{"a": {"a"}}}
+	j := NewJournal()
+	j.Active = &Attempt{Address: "a", Stage: updating, Expected: "ON", Uncertain: true}
+	j.UserCommand(&m, "a/set", map[string]any{stateField: "off"}, time.Unix(1750000000, 0))
+	if j.Active.Expected != "OFF" || j.Active.Uncertain {
+		t.Fatal("lowercase command read as ambiguous", j.Active)
 	}
 }

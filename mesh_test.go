@@ -48,7 +48,17 @@ func TestStandbySwitch(t *testing.T) {
 	send("bridge/groups", groups)
 	send("bridge/state", `{"state":"online"}`)
 	d := m.Devices["a"]
+	if d.Offline {
+		t.Fatal("unreported availability read as offline")
+	}
+	send(d.Name+"/availability", `{"state":"offline"}`)
+	if !d.Offline || d.Online {
+		t.Fatal(d)
+	}
 	send(d.Name+"/availability", `{"state":"online"}`)
+	if d.Offline || !d.Online {
+		t.Fatal(d)
+	}
 	send(d.Name, report)
 	send(d.Name, `{"state":"ON","power_on_behavior":"on","power":0.2}`)
 	send(d.Name, `{"power":12,"update":{"state":"idle","installed_version":2,"latest_version":2}}`)

@@ -70,7 +70,7 @@ type Observation struct {
 	QuietCause             string
 	LastSeen               time.Time
 	Progress               string
-	Reported               bool
+	Reported, Offline      bool
 	lastUse                time.Time
 	lastReport             map[string]any
 	fields                 map[string]any
@@ -268,6 +268,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 			d.QuietSince = now
 		}
 		d.Online = online
+		d.Offline = fields[stateField] == "offline"
 		return nil
 	}
 	if len(fields) == 0 {
