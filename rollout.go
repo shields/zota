@@ -71,6 +71,16 @@ type Attempt struct {
 	ReadPower                                      bool
 }
 
+// gap marks the intended output unknown after observation restarts. A recovery restarts its deadline and its
+// readback, so time Zota did not observe does not count against the device.
+func (a *Attempt) gap(now time.Time) {
+	a.Uncertain = true
+	if a.Stage == recovering {
+		a.Since, a.ReadAt = now, time.Time{}
+		a.ReadState, a.ReadRestore, a.ReadPower = false, false, false
+	}
+}
+
 // Event records one action or outcome so the status page can show recent activity.
 type Event struct {
 	At                  time.Time
@@ -217,19 +227,24 @@ func read(d *Observation) *Request {
 	return &Request{d.Address + "/get", body}
 }
 
-func (j *Journal) outcome(a *Attempt, now time.Time, reason string) {
-	r := j.Releases[a.Release]
+func (j *Journal) record(key string) *Release {
+	r := j.Releases[key]
 	if r == nil {
 		r = &Release{}
-		j.Releases[a.Release] = r
+		j.Releases[key] = r
 	}
-	if reason == "" {
-		r.Verify(a.Address, now)
-		j.note(now, a.Address, verified, fmt.Sprintf("Verified on firmware %d", a.Target))
-	} else {
-		r.Hold = fmt.Sprintf("%s: %s", a.Address, reason)
-		j.note(now, a.Address, held, "Release held: "+reason)
-	}
+	return r
+}
+
+func (j *Journal) verify(a *Attempt, now time.Time, caveat string) {
+	j.record(a.Release).Verify(a.Address, now)
+	j.note(now, a.Address, verified, fmt.Sprintf("Verified on firmware %d", a.Target)+caveat)
+	j.Active = nil
+}
+
+func (j *Journal) hold(a *Attempt, now time.Time, reason string) {
+	j.record(a.Release).Hold = fmt.Sprintf("%s: %s", a.Address, reason)
+	j.note(now, a.Address, held, "Release held: "+reason)
 	j.Active = nil
 }
 
@@ -290,7 +305,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 		d := m.Devices[a.Address]
 		if d == nil {
 			if now.Sub(a.Since) >= patience {
-				j.outcome(a, now, "device removed from inventory")
+				j.hold(a, now, "device removed from inventory")
 			}
 			return nil
 		}
@@ -320,7 +335,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 			}
 		case recovering:
 			if now.Sub(a.Since) >= recoveryLimit(d) {
-				j.outcome(a, now, "recovery deadline expired")
+				j.hold(a, now, "recovery deadline expired")
 				return nil
 			}
 			if d.Actuator && d.Online && now.Sub(a.ReadAt) >= time.Minute {
@@ -330,7 +345,7 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 			}
 		case sent, updating:
 			if now.Sub(a.Since) >= patience && !d.occupied() {
-				j.outcome(a, now, "unconfirmed operation")
+				j.hold(a, now, "unconfirmed operation")
 			}
 		default:
 		}
@@ -486,7 +501,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		return nil
 	}
 	if retained || !d.Online || d.Phase != idle || d.Installed != a.Target || d.LastSeen.After(now) ||
-		!d.LastSeen.After(a.Since) || (d.Actuator && a.Uncertain) {
+		!d.LastSeen.After(a.Since) {
 		return nil
 	}
 	if d.Actuator {
@@ -495,15 +510,19 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		}
 		expectedRestore := cmp.Or(a.ExpectedRestore, previous)
 		if d.Restore != expectedRestore {
-			j.outcome(a, now, "expected restore "+expectedRestore+", observed "+d.Restore)
+			j.hold(a, now, "expected restore "+expectedRestore+", observed "+d.Restore)
+			return nil
+		}
+		if a.Uncertain {
+			j.verify(a, now, "; output "+d.Output+" not compared because the intended output is unknown")
 			return nil
 		}
 		if d.Output != a.Expected {
-			j.outcome(a, now, "expected "+a.Expected+", observed "+d.Output)
+			j.hold(a, now, "expected "+a.Expected+", observed "+d.Output)
 			return nil
 		}
 	}
-	j.outcome(a, now, "")
+	j.verify(a, now, "")
 	return nil
 }
 
@@ -674,15 +693,19 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 		}
 	case recovering:
 		proof := "a fresh report"
-		if d.Actuator {
+		switch {
+		case d.Actuator && a.Uncertain:
+			proof += " showing its earlier restore setting"
+		case d.Actuator:
 			proof += " showing its earlier output and restore setting"
+		default:
 		}
 		o.headline = "Verifying " + name + " after its update"
 		o.detail = "Installed. Waiting for " + proof + ". " +
 			expiry(now, a.Since.Add(recoveryLimit(d)), "none", "holds the release", promptly)
 		if d.Actuator && a.Uncertain {
-			o.detail += " Expected output unknown after a reconnect or ambiguous command; " + name +
-				" needs an explicit ON or OFF command."
+			o.detail += " Output not compared: expected output unknown after a restart, reconnect, inventory change or " +
+				"ambiguous command."
 		}
 	default:
 		o.headline = strings.TrimSpace("Updating " + name + " " + d.Progress)

@@ -167,3 +167,57 @@ func TestEncodeRejectsUnsupported(t *testing.T) {
 	}()
 	encode(make(chan int))
 }
+
+func TestRestoreRestartsRecovery(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	ctx := t.Context()
+	j := NewJournal()
+	j.Active = &Attempt{
+		Address: "a", Release: "P", Stage: recovering, Since: now.Add(-59 * time.Minute), ReadAt: now.Add(-time.Second),
+		ReadState: true, ReadRestore: true,
+	}
+	for _, mode := range []string{"apply", "observe"} {
+		s, err := Start(ctx, new(fakeBroker), new(Web), mode, "z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Handle(ctx, Packet{stateTopic, encode(j), true}, now); err != nil {
+			t.Fatal(err)
+		}
+		a := s.Journal.Active
+		restarted := a.Since.Equal(now) && a.ReadAt.IsZero() && !a.ReadState && !a.ReadRestore && a.Uncertain
+		if restarted != (mode == "apply") {
+			t.Fatal(mode, a)
+		}
+	}
+}
+
+func TestReplayRestartsRecovery(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	ctx := t.Context()
+	s, err := Start(ctx, new(fakeBroker), new(Web), applyMode, "z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Synced = true
+	s.Journal.Active = &Attempt{
+		Address: "a", Release: "P", Stage: recovering, Since: now.Add(-59 * time.Minute), ReadAt: now.Add(-time.Second),
+		ReadState: true, ReadRestore: true,
+	}
+	for i, p := range []Packet{
+		{root + "bridge/state", []byte(`{"state":"online"}`), true},
+		{root + "bridge/devices", []byte(catalog), true},
+		{root + "bridge/groups", []byte(groups), true},
+	} {
+		if err := s.Handle(ctx, p, now); err != nil {
+			t.Fatal(err)
+		}
+		a := s.Journal.Active
+		restarted := a.Since.Equal(now) && a.ReadAt.IsZero() && !a.ReadState && !a.ReadRestore && a.Uncertain
+		if restarted != (i == 2) {
+			t.Fatal(p.Topic, a)
+		}
+	}
+}
