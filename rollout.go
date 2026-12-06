@@ -71,14 +71,19 @@ type Attempt struct {
 	ReadPower                                      bool
 }
 
-// gap marks the intended output unknown after observation restarts. A recovery restarts its deadline and its
-// readback, so time Zota did not observe does not count against the device.
+// A recovery restarts its deadline and readback across a gap, so time Zota did not observe does not count against the
+// device.
 func (a *Attempt) gap(now time.Time) {
 	a.Uncertain = true
 	if a.Stage == recovering {
-		a.Since, a.ReadAt = now, time.Time{}
-		a.ReadState, a.ReadRestore, a.ReadPower = false, false, false
+		a.Since = now
+		a.reread()
 	}
+}
+
+func (a *Attempt) reread() {
+	a.ReadAt = time.Time{}
+	a.ReadState, a.ReadRestore, a.ReadPower = false, false, false
 }
 
 // Event records one action or outcome so the status page can show recent activity.
@@ -130,6 +135,10 @@ func (j *Journal) note(now time.Time, address, kind, text string) {
 	}
 	j.History = append(j.History, event)
 	j.History = j.History[max(0, len(j.History)-historyLimit):]
+}
+
+func (d *Observation) runs(target uint32) bool {
+	return d.Installed == target && (d.Phase == idle || d.Phase == available)
 }
 
 func (d *Observation) occupied() bool { return d.Phase == updating || d.Phase == scheduled }
@@ -305,7 +314,8 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 		d := m.Devices[a.Address]
 		if d == nil {
 			if now.Sub(a.Since) >= patience {
-				j.hold(a, now, "device removed from inventory")
+				j.note(now, a.Address, "", "Left the inventory during its update; not verified")
+				j.Active = nil
 			}
 			return nil
 		}
@@ -335,17 +345,22 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 			}
 		case recovering:
 			if now.Sub(a.Since) >= recoveryLimit(d) {
-				j.hold(a, now, "recovery deadline expired")
+				j.hold(a, now, a.unrecovered(d))
 				return nil
 			}
-			if d.Actuator && d.Online && now.Sub(a.ReadAt) >= time.Minute {
+			if d.Actuator && a.reads(d) && d.Online && now.Sub(a.ReadAt) >= time.Minute {
 				a.ReadAt = now
 				a.ReadState, a.ReadRestore = false, false
 				return read(d)
 			}
 		case sent, updating:
-			if now.Sub(a.Since) >= patience && !d.occupied() {
-				j.hold(a, now, "unconfirmed operation")
+			switch {
+			case now.Sub(a.Since) < patience:
+			case a.Stage == updating && d.Offline:
+				j.hold(a, now, "offline since its transfer")
+			case d.occupied():
+			default:
+				j.cooldown(now, fmt.Sprintf("Firmware %d not installed within 48 hours", a.Target))
 			}
 		default:
 		}
@@ -420,6 +435,21 @@ func (j *Journal) Response(op, status, tx string, now time.Time) {
 	}
 }
 
+func (a *Attempt) unrecovered(d *Observation) string {
+	switch {
+	case d.Offline:
+		return "offline since installing"
+	case d.Phase != "" && d.Installed != a.Target:
+		return fmt.Sprintf("reports firmware %d, not %d", d.Installed, a.Target)
+	case !d.LastSeen.After(a.Since):
+		return "no report since installing"
+	case d.Actuator:
+		return "no reply to the state and restore read"
+	default:
+		return "not verified by the recovery deadline"
+	}
+}
+
 // ReportEvent describes a single device publication.
 type ReportEvent struct {
 	Fields   map[string]any
@@ -430,8 +460,10 @@ func (a *Attempt) readback(d *Observation, fields map[string]any) bool {
 	a.ReadPower = a.ReadPower || fields["power"] != nil
 	a.ReadState = a.ReadState || fields[stateField] != nil
 	a.ReadRestore = a.ReadRestore || fields[d.RestoreProperty] != nil
-	return a.ReadState && a.ReadRestore
+	return (a.ReadState || a.Expected == "") && (a.ReadRestore || d.RestoreProperty == "")
 }
+
+func (a *Attempt) reads(d *Observation) bool { return a.Expected != "" || d.RestoreProperty != "" }
 
 // Report advances recovery from device-originated evidence or retained bridge state.
 func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event ReportEvent, now time.Time) *Request {
@@ -440,12 +472,8 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 	if a == nil && !retained && before.Available && before.Target > before.Installed &&
 		(d.Phase == updating || d.Installed == before.Target) {
 		a = &Attempt{
-			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output, ExpectedRestore: previous,
-			Target: before.Target, Started: now, Since: now,
-		}
-		if before.Output == "ON" && before.Restore == "on" && before.MeteredSwitch && before.standbyLoad() &&
-			strings.HasPrefix(before.PowerSource, "Mains") {
-			a.ExpectedRestore = "on"
+			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output,
+			ExpectedRestore: before.Restore, Target: before.Target, Started: now, Since: now,
 		}
 		j.Active = a
 		j.note(now, a.Address, "", fmt.Sprintf("Update to firmware %d started outside Zota", a.Target))
@@ -477,7 +505,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 	}
 	if a.Stage != recovering {
 		switch {
-		case d.Installed == a.Target && d.Phase == idle:
+		case d.runs(a.Target):
 			j.advance(now, recovering)
 			a.Since = now
 		case d.Phase == updating:
@@ -500,24 +528,22 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 		}
 		return nil
 	}
-	if retained || !d.Online || d.Phase != idle || d.Installed != a.Target || d.LastSeen.After(now) ||
-		!d.LastSeen.After(a.Since) {
+	if retained || !d.Online || !d.runs(a.Target) || d.LastSeen.After(now) || !d.LastSeen.After(a.Since) {
 		return nil
 	}
-	if d.Actuator {
+	if d.Actuator && a.reads(d) {
 		if a.ReadAt.IsZero() || !d.LastSeen.After(a.ReadAt) || !a.readback(d, fields) {
 			return nil
 		}
-		expectedRestore := cmp.Or(a.ExpectedRestore, previous)
-		if d.Restore != expectedRestore {
-			j.hold(a, now, "expected restore "+expectedRestore+", observed "+d.Restore)
+		if d.RestoreProperty != "" && a.ExpectedRestore != "" && d.Restore != a.ExpectedRestore {
+			j.hold(a, now, "expected restore "+a.ExpectedRestore+", observed "+d.Restore)
 			return nil
 		}
 		if a.Uncertain {
 			j.verify(a, now, "; output "+d.Output+" not compared because the intended output is unknown")
 			return nil
 		}
-		if d.Output != a.Expected {
+		if a.Expected != "" && d.Output != a.Expected {
 			j.hold(a, now, "expected "+a.Expected+", observed "+d.Output)
 			return nil
 		}
@@ -548,12 +574,15 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any, now 
 		j.abandon(now, "device used")
 		return
 	}
-	state := stringValue(fields[stateField])
-	if state == "ON" || state == "OFF" {
-		a.Expected = state
-		a.Uncertain = false
-	} else {
+	state := strings.ToUpper(stringValue(fields[stateField]))
+	if state != "ON" && state != "OFF" {
 		a.Uncertain = true
+		return
+	}
+	a.Expected = state
+	a.Uncertain = false
+	if a.Stage == recovering {
+		a.reread()
 	}
 }
 
@@ -646,7 +675,7 @@ func (a *Attempt) outlook(m *Mesh, now time.Time) outlook {
 	} else {
 		o.headline = name + " left the inventory during its update"
 		o.detail = "Kept open in case it returns. " +
-			expiry(now, a.Since.Add(patience), "still missing", "holds the release and moves on", promptly)
+			expiry(now, a.Since.Add(patience), "still missing", "ends the attempt unverified", promptly)
 	}
 	if d != nil && a.Owned && a.Stage == scheduled {
 		o.detail += " Yields to an eligible mains device, then is rescheduled."
@@ -673,8 +702,8 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 		}
 		o.headline = "Waiting for Zigbee2MQTT to " + operation + " " + firmware + " on " + name
 		o.detail = "Requested " + clock(now, a.Since) + ". " +
-			expiry(now, limit, "unconfirmed", "holds the release",
-				"holds the release once "+name+" reports neither an update nor a schedule")
+			expiry(now, limit, "unconfirmed", "skips "+name+" for 7 days",
+				"acts once "+name+" reports neither an update nor a schedule")
 	case scheduled:
 		o.headline = "Waiting for " + name + " to collect its update"
 		o.detail = "Scheduled for " + firmware + " since " + when(now, a.Since) + "; downloads at its next check-in. " +
