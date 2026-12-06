@@ -359,7 +359,8 @@ func TestActiveOutlook(t *testing.T) {
 		{"b", scheduled, "Waiting for nb to collect its update", "since 07:00 UTC (1 h ago); downloads", false, false},
 		{"b", scheduled, "Waiting for nb to collect its update", "retries nb in 7 days", false, false},
 		{"b", canceling, "Canceling the unused schedule for nb", "Cancel requested 08:00 UTC, repeated hourly", false, false},
-		{"a", recovering, "Verifying na after its update", "explicit ON or OFF command", false, true},
+		{"a", recovering, "Verifying na after its update", "earlier restore setting. Overdue since 08:00 UTC", false, true},
+		{"a", recovering, "Verifying na after its update", "earlier output and restore setting. Overdue", false, false},
 		{"b", recovering, "Verifying nb after its update", "Waiting for a fresh report. If none by", false, true},
 		{"a", updating, "Updating na 42.0%", "firmware 2. Started outside Zota.", true, false},
 		{"a", updating, "Updating na 42.0%", "Installing firmware 2.", false, false},
@@ -741,5 +742,91 @@ func TestRecoveryFailures(t *testing.T) {
 	j.Active.Expected = "OFF"
 	if got := j.Report(&m, d, *d, report, d.LastSeen); got == nil || got.Topic != otaPath+"update" {
 		t.Fatal(got)
+	}
+}
+
+func TestUncertainRecovery(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	d := &Observation{
+		Name: "sconce", Address: "a", Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+		Supported: true, Online: true, Reported: true, PowerSource: "Mains (single phase)",
+		Actuator: true, RestoreProperty: "power_on_behavior", Restore: previous, Output: "OFF", Phase: updating,
+	}
+	m := Mesh{Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d}}
+	readback := ReportEvent{Fields: map[string]any{stateField: "OFF", d.RestoreProperty: previous}}
+	installed := func(j *Journal, output, restore string) {
+		t.Helper()
+		before := *d
+		d.Installed, d.Phase, d.Output, d.Restore = 2, idle, output, restore
+		d.LastSeen = now
+		j.Report(&m, d, before, readback, now)
+		if j.Active.Stage != recovering || !j.Active.Since.Equal(now) {
+			t.Fatal(j.Active)
+		}
+		now = now.Add(time.Minute)
+		if req := j.Tick(&m, now, "tx"); req == nil || req.Topic != "a/get" {
+			t.Fatal(req)
+		}
+		now = now.Add(time.Second)
+		d.LastSeen = now
+		j.Report(&m, d, *d, readback, now)
+	}
+	start := func() *Journal {
+		j := new(NewJournal())
+		d.Installed, d.Phase = 1, updating
+		j.Active = &Attempt{
+			Address: "a", Release: d.Key(), Stage: updating, Expected: "OFF", ExpectedRestore: previous, Target: 2,
+			Started: now, Since: now, Owned: true,
+		}
+		j.Active.gap(now)
+		if !j.Active.Uncertain || !j.Active.Since.Equal(now) {
+			t.Fatal(j.Active)
+		}
+		return j
+	}
+
+	j := start()
+	installed(j, "OFF", previous)
+	if j.Active != nil || !j.Releases[d.Key()].Recovered["a"] || j.History[len(j.History)-1].Text !=
+		"Verified on firmware 2; output OFF not compared because the intended output is unknown" {
+		t.Fatal(j.Releases, j.History)
+	}
+
+	j = start()
+	installed(j, "ON", previous)
+	if j.Active != nil || j.Releases[d.Key()].Hold != "" || !j.Releases[d.Key()].Recovered["a"] {
+		t.Fatal("unknown intent held the release", j.Releases)
+	}
+
+	j = start()
+	installed(j, "OFF", "on")
+	if j.Active != nil || j.Releases[d.Key()].Hold != "a: expected restore previous, observed on" {
+		t.Fatal("restore mismatch verified", j.Releases)
+	}
+
+	j = new(NewJournal())
+	d.Output, d.Restore = "OFF", previous
+	since := now.Add(-59 * time.Minute)
+	j.Active = &Attempt{
+		Address: "a", Release: d.Key(), Stage: recovering, Expected: "OFF", ExpectedRestore: previous, Target: 2,
+		Since: since, ReadAt: now.Add(-time.Second), ReadState: true, ReadRestore: true, Owned: true,
+	}
+	j.Active.gap(now)
+	if a := j.Active; !a.Since.Equal(now) || !a.ReadAt.IsZero() || a.ReadState || a.ReadRestore {
+		t.Fatal(a)
+	}
+	d.LastSeen = now.Add(time.Second)
+	j.Report(&m, d, *d, ReportEvent{Fields: map[string]any{stateField: "OFF"}}, d.LastSeen)
+	if j.Active == nil {
+		t.Fatal("verified on readback from before the gap")
+	}
+	now = now.Add(30 * time.Minute)
+	if req := j.Tick(&m, now, "tx"); j.Active == nil || req == nil || req.Topic != "a/get" {
+		t.Fatal("unobserved time counted against recovery", j.Releases)
+	}
+	now = now.Add(30 * time.Minute)
+	if j.Tick(&m, now, "tx"); j.Active != nil || j.Releases[d.Key()].Hold != "a: recovery deadline expired" {
+		t.Fatal(j.Releases)
 	}
 }

@@ -126,7 +126,9 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 				if a.Address == "" || a.Release == "" {
 					return errCheckpoint
 				}
-				a.Uncertain = a.Uncertain || s.Apply
+				if s.Apply {
+					a.gap(now)
+				}
 			}
 			s.Journal = j
 		}
@@ -198,7 +200,7 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 		_, attr, _ := strings.Cut(topic+"/", "/set/")
 		s.Journal.UserCommand(&s.Mesh, topic, commandFields(strings.TrimSuffix(attr, "/"), p.Data), now)
 	case replay && s.Journal.Active != nil:
-		s.Journal.Active.Uncertain = true
+		s.Journal.Active.gap(now)
 	default:
 	}
 	return s.save(ctx, prior, req)
