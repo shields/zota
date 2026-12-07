@@ -21,6 +21,8 @@ install-formatter:
 	npm ci --prefix tools/format --include=dev --ignore-scripts
 build:
 	go build ./...
+# -race requires cgo, which Go leaves off on some machines.
+test: export CGO_ENABLED := 1
 test:
 	go test -race -coverprofile=coverage.out ./...
 	@LC_ALL=C awk 'NR>1{t+=$$2;if($$3>0)c+=$$2} END{printf "Coverage: %.1f%%\n",(t?100*c/t:0); if(c!=t)exit 1}' coverage.out
