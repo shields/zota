@@ -132,6 +132,7 @@ func TestStandbySwitch(t *testing.T) {
 	j.Response("update", "ok", "check", now)
 	d.Installed = d.Target
 	d.Phase = idle
+	now = now.Add(settleDelay)
 	j.Tick(&m, now, "read")
 	now = now.Add(time.Second)
 	d.LastSeen = now

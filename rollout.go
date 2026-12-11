@@ -49,6 +49,7 @@ const (
 	patience       = 48 * time.Hour
 	retryDelay     = 7 * 24 * time.Hour
 	yieldDelay     = time.Hour
+	settleDelay    = time.Minute
 )
 
 var milestones = map[string]string{
@@ -432,7 +433,8 @@ func (j *Journal) progress(m *Mesh, a *Attempt, now time.Time, tx string) *Reque
 			j.hold(a, now, a.unrecovered(d))
 			return nil
 		}
-		if d.Actuator && a.reads(d) && d.Online && now.Sub(a.ReadAt) >= time.Minute {
+		if d.Actuator && a.reads(d) && d.Online && now.Sub(a.Since) >= settleDelay &&
+			now.Sub(a.ReadAt) >= time.Minute {
 			a.ReadAt = now
 			a.ReadState, a.ReadRestore = false, false
 			return read(d)

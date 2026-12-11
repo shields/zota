@@ -193,7 +193,7 @@ func TestRollout(t *testing.T) {
 	if j.Active.Stage != updating {
 		t.Fatal(j)
 	}
-	j.Response("update", "ok", "id", now)
+	j.Response("update", "ok", "id", now.Add(-settleDelay))
 	j.Response("update", "ok", "id", now)
 	d.Installed = d.Target
 	d.Output = "ON"
@@ -723,8 +723,8 @@ func TestRecoveryFailures(t *testing.T) {
 	if j.Active.Stage != recovering {
 		t.Fatal(j)
 	}
-	tick()
-	d.LastSeen = now.Add(time.Second)
+	j.Tick(&m, now.Add(settleDelay), "tx")
+	d.LastSeen = now.Add(settleDelay + time.Second)
 	d.Output = "ON"
 	j.Active.Expected = "OFF"
 	j.Report(&m, d, before, report, d.LastSeen)
@@ -932,7 +932,7 @@ func TestHoldPolicy(t *testing.T) {
 
 	d.Online, d.Actuator = true, true
 	j = attempt(recovering)
-	j.Tick(&m, now, "tx")
+	j.Tick(&m, now.Add(settleDelay), "tx")
 	j.UserCommand(&m, "a/set", map[string]any{"brightness": float64(10)}, now)
 	if a := j.Active; a.ReadAt.IsZero() || !a.Uncertain {
 		t.Fatal("ambiguous command restarted the read", a)
@@ -1290,6 +1290,35 @@ func TestScheduleCancelRepeatsAfterHoldLifts(t *testing.T) {
 	j.Response("unschedule", "ok", "again", now)
 	if j.Active != nil || !j.Cooldowns["s"].IsZero() {
 		t.Fatal(j.Active, j.Cooldowns)
+	}
+}
+
+func TestRecoveryReadWaitsToSettle(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	d := &Observation{
+		Name: "dimmer", Address: "a", Vendor: "Example", Model: "P", Installed: 2, Target: 2, Phase: idle,
+		Supported: true, Online: true, Reported: true, PowerSource: "Mains", Actuator: true, Output: "OFF",
+		RestoreProperty: "power_on_behavior", Restore: previous,
+	}
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d},
+		routes: map[string][]string{"a": {"a"}},
+	}
+	j := new(NewJournal())
+	j.Active = &Attempt{
+		Address: "a", Release: d.Key(), Stage: recovering, Expected: "OFF", ExpectedRestore: previous, Target: 2,
+		Since: now, Owned: true,
+	}
+	if req := j.Tick(&m, now.Add(settleDelay-time.Second), "tx"); req != nil {
+		t.Fatal("read before the device settled", req)
+	}
+	d.LastSeen = now
+	if j.Report(&m, d, *d, ReportEvent{Fields: map[string]any{stateField: "OFF"}}, now); j.Active == nil {
+		t.Fatal("verified on a report from before the installation")
+	}
+	if req := j.Tick(&m, now.Add(settleDelay), "tx"); req == nil || req.Topic != "a/get" {
+		t.Fatal("no read after the device settled", req)
 	}
 }
 
