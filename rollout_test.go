@@ -971,6 +971,88 @@ func TestHoldPolicy(t *testing.T) {
 	}
 }
 
+func TestOutsideUpdateLiftsOwnHold(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	for _, tc := range []struct {
+		holder string
+		lifted bool
+	}{
+		{"a", true},
+		{"b", false},
+	} {
+		d := &Observation{
+			Name: "sensor", Address: "a", Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+			Supported: true, Available: true, Online: true, Reported: true, PowerSource: battery, Phase: available,
+		}
+		m := Mesh{
+			Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d},
+			routes: map[string][]string{"a": {"a"}},
+		}
+		j := new(NewJournal())
+		hold := tc.holder + ": reports firmware 1, not 2"
+		j.Releases[d.Key()] = &Release{Hold: hold}
+		before := *d
+		d.Phase = updating
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+		d.Installed, d.Phase = 2, idle
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+		d.LastSeen = now.Add(time.Second)
+		j.Report(&m, d, *d, ReportEvent{Fields: map[string]any{"linkquality": float64(1)}}, d.LastSeen)
+		r := j.Releases[before.Key()]
+		if j.Active != nil || !r.Recovered["a"] {
+			t.Fatal("outside update not verified", tc, j.Active, r)
+		}
+		text := j.History[len(j.History)-1].Text
+		if tc.lifted && (r.Hold != "" || text != "Verified on firmware 2; lifted hold: reports firmware 1, not 2") ||
+			!tc.lifted && (r.Hold != hold || text != "Verified on firmware 2") {
+			t.Fatal(tc, r.Hold, text)
+		}
+	}
+}
+
+func TestHoldFromSeveralDevicesIsNotLifted(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	device := func(addr string) *Observation {
+		return &Observation{
+			Name: addr, Address: addr, Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+			Supported: true, Available: true, Online: true, Reported: true, PowerSource: "Mains", Phase: available,
+			QuietSince: now.Add(-2 * time.Hour),
+		}
+	}
+	a, b := device("a"), device("b")
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": a, "b": b},
+		routes: map[string][]string{"a": {"a"}, "b": {"b"}},
+	}
+	j := new(NewJournal())
+	key := a.Key()
+	j.Releases[key] = &Release{Hold: "a: reports firmware 1, not 2"}
+	update := func(at time.Time) {
+		before := *b
+		b.Phase = updating
+		j.Report(&m, b, before, ReportEvent{Fields: map[string]any{}}, at)
+		b.Installed, b.Phase = 2, idle
+		j.Report(&m, b, before, ReportEvent{Fields: map[string]any{}}, at)
+	}
+	update(now)
+	j.Tick(&m, now.Add(2*time.Hour), "tx")
+	r := j.Releases[key]
+	if r.Hold != "b: no report since installing" || !r.Shared {
+		t.Fatal("second device's hold not recorded as shared", r)
+	}
+	b.Installed, b.Phase = 1, available
+	later := now.Add(3 * time.Hour)
+	update(later)
+	b.LastSeen = later.Add(time.Second)
+	j.Report(&m, b, *b, ReportEvent{Fields: map[string]any{"linkquality": float64(1)}}, b.LastSeen)
+	if j.Active != nil || r.Hold != "b: no report since installing" || !r.Recovered["b"] ||
+		j.History[len(j.History)-1].Text != "Verified on firmware 2" {
+		t.Fatal("one device's recovery lifted a hold two devices caused", r, j.History)
+	}
+}
+
 func TestLowercaseCommand(t *testing.T) {
 	t.Parallel()
 	m := Mesh{routes: map[string][]string{"a": {"a"}}}

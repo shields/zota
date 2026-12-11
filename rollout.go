@@ -246,13 +246,22 @@ func (j *Journal) record(key string) *Release {
 }
 
 func (j *Journal) verify(a *Attempt, now time.Time, caveat string) {
-	j.record(a.Release).Verify(a.Address, now)
+	r := j.record(a.Release)
+	r.Verify(a.Address, now)
+	if holder, reason := r.holder(); holder == a.Address && !r.Shared {
+		r.Hold = ""
+		caveat += "; lifted hold: " + reason
+	}
 	j.note(now, a.Address, verified, fmt.Sprintf("Verified on firmware %d", a.Target)+caveat)
 	j.Active = nil
 }
 
 func (j *Journal) hold(a *Attempt, now time.Time, reason string) {
-	j.record(a.Release).Hold = fmt.Sprintf("%s: %s", a.Address, reason)
+	r := j.record(a.Release)
+	if holder, _ := r.holder(); r.Hold != "" && holder != a.Address {
+		r.Shared = true
+	}
+	r.Hold = fmt.Sprintf("%s: %s", a.Address, reason)
 	j.note(now, a.Address, held, "Release held: "+reason)
 	j.Active = nil
 }
@@ -977,7 +986,7 @@ func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 }
 
 func holdText(m *Mesh, r Release) string {
-	address, reason, _ := strings.Cut(r.Hold, ": ")
+	address, reason := r.holder()
 	return strings.TrimSuffix(m.name(address)+": "+reason, ": ")
 }
 
