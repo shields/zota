@@ -72,6 +72,7 @@ type Observation struct {
 	Progress               string
 	Reported, Offline      bool
 	lastUse                time.Time
+	transferred            float64
 	lastReport             map[string]any
 	fields                 map[string]any
 }
@@ -356,9 +357,9 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	}
 	if update, ok := fields["update"].(map[string]any); ok {
 		d.Phase = stringValue(update[stateField])
-		d.Progress = ""
+		d.Progress, d.transferred = "", 0
 		if progress, valid := update["progress"].(float64); valid && d.Phase == updating {
-			d.Progress = strconv.FormatFloat(progress, 'f', 1, 64) + "%"
+			d.Progress, d.transferred = strconv.FormatFloat(progress, 'f', 1, 64)+"%", progress
 		}
 		var installed, target bool
 		d.Installed, installed = version(update["installed_version"])

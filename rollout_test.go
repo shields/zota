@@ -1322,6 +1322,118 @@ func TestRecoveryReadWaitsToSettle(t *testing.T) {
 	}
 }
 
+func TestAbortOnUse(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	setup := func(stage string) (*Journal, *Mesh, *Observation) {
+		d := &Observation{
+			Name: "dimmer", Address: "a", Vendor: "Example", Model: "P", Installed: 1, Target: 2, Phase: updating,
+			Supported: true, Online: true, Reported: true, PowerSource: "Mains", Actuator: true, Output: "OFF",
+			RestoreProperty: "power_on_behavior", Restore: previous, transferred: 40,
+		}
+		m := &Mesh{
+			Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d},
+			routes: map[string][]string{"a": {"a"}},
+		}
+		j := new(NewJournal())
+		j.Active = &Attempt{
+			Address: "a", Release: d.Key(), Stage: stage, Expected: "OFF", ExpectedRestore: previous, Target: 2,
+			Started: now.Add(-time.Minute), Since: now.Add(-time.Minute), Transaction: "tx", Owned: true,
+		}
+		return j, m, d
+	}
+	abort := func(j *Journal, m *Mesh, reason string) {
+		t.Helper()
+		req := j.Tick(m, now, "next")
+		if req == nil || req.Topic != otaPath+"update/abort" || req.Body["transaction"] != "tx" ||
+			j.Active.Stage != aborting || j.Active.Stop != reason {
+			t.Fatal("no abort", req, j.Active)
+		}
+		if j.Tick(m, now.Add(time.Minute), "later") != nil {
+			t.Fatal("abort repeated")
+		}
+	}
+	ended := func(j *Journal, reason string) {
+		t.Helper()
+		last := j.History[len(j.History)-1]
+		if j.Active != nil || len(j.Cooldowns) != 0 || last.Kind != deferred || last.Text != "Transfer aborted: "+reason {
+			t.Fatal(j.Active, j.Cooldowns, last)
+		}
+	}
+
+	j, m, d := setup(updating)
+	if j.Tick(m, now, "next") != nil {
+		t.Fatal("unused device aborted")
+	}
+	d.lastUse = now
+	abort(j, m, "device used")
+	if s := j.Snapshot(m, View{Mode: applyMode, Synced: true}, now); s.Decision != "Aborting the update of dimmer" ||
+		!strings.HasPrefix(s.Detail, "Stopping: device used. Abort requested") || s.Devices[0].Eligibility != "Aborting" {
+		t.Fatal(s.Decision, s.Detail, s.Devices[0])
+	}
+	before := *d
+	d.Phase = available
+	j.Report(m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+	ended(j, "device used")
+
+	j, m, d = setup(updating)
+	d.lastUse = now
+	abort(j, m, "device used")
+	j.Response("update", "OTA update of 'dimmer' failed (OTA for device a was aborted)", "tx", now)
+	ended(j, "device used")
+
+	j, m, d = setup(updating)
+	d.lastUse = now
+	abort(j, m, "device used")
+	j.Response("update", "ok", "tx", now)
+	if a := j.Active; a == nil || a.Stage != recovering || a.Stop != "" || !a.ReadAt.IsZero() {
+		t.Fatal("abort that came too late stopped verification or counted as the readback", a)
+	}
+
+	j, m, d = setup(updating)
+	d.lastUse = now
+	abort(j, m, "device used")
+	d.Phase, d.transferred = available, 0
+	if j.Tick(m, now.Add(time.Second), "later") != nil {
+		t.Fatal("request after the transfer ended")
+	}
+	ended(j, "device used")
+
+	j, m, d = setup(sent)
+	d.Phase, d.lastUse = available, now
+	if j.Tick(m, now, "next") != nil || j.Active.Stop != "device used" {
+		t.Fatal("abort sent before the transfer began", j.Active)
+	}
+	if s := j.Snapshot(m, View{Mode: applyMode, Synced: true}, now); !strings.HasSuffix(s.Detail,
+		"Stopping: device used; aborts while blocks are still transferring.") {
+		t.Fatal(s.Detail)
+	}
+	before = *d
+	d.Phase = updating
+	j.Report(m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+	if j.Active.Stage != updating || j.Active.Stop != "device used" {
+		t.Fatal(j.Active)
+	}
+	abort(j, m, "device used")
+
+	j, m, d = setup(updating)
+	d.lastUse, d.transferred = now, 100
+	if j.Tick(m, now, "next") != nil || j.Active.Stage != updating {
+		t.Fatal("abort sent after the transfer finished", j.Active)
+	}
+
+	j, m, _ = setup(updating)
+	j.Releases[j.Active.Release] = &Release{Hold: "b: offline since installing"}
+	abort(j, m, "release held")
+
+	j, m, d = setup(updating)
+	j.Active.Owned = false
+	d.lastUse = now
+	if j.Tick(m, now, "next") != nil || j.Active.Stop != "" {
+		t.Fatal("aborted an update started outside Zota", j.Active)
+	}
+}
+
 func TestLowercaseCommand(t *testing.T) {
 	t.Parallel()
 	m := Mesh{routes: map[string][]string{"a": {"a"}}}

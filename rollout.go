@@ -40,6 +40,7 @@ const (
 	checking       = "preflight"
 	sent           = "requested"
 	canceling      = "unscheduling"
+	aborting       = "aborting"
 	otaPath        = "bridge/request/device/ota_update/"
 	verified       = "verified"
 	held           = "held"
@@ -339,7 +340,11 @@ func (j *Journal) yielding(m *Mesh, a *Attempt, now time.Time) bool {
 }
 
 func (j *Journal) advance(a *Attempt, now time.Time, stage string) {
-	a.Stage, a.Yield, a.Refusal, a.Stop = stage, false, "", ""
+	a.Stage, a.Yield, a.Refusal = stage, false, ""
+	if stage == recovering {
+		a.Stop = ""
+		a.reread()
+	}
 	j.note(now, a.Address, "", milestones[stage])
 }
 
@@ -411,8 +416,8 @@ func (j *Journal) progress(m *Mesh, a *Attempt, now time.Time, tx string) *Reque
 			switch {
 			case now.Sub(a.ReadAt) < time.Minute:
 			case a.Owned && (a.Stop != "" || j.release(a.Release).Hold != ""):
-				a.Stop = "release held"
-				return j.unschedule(a, now, tx, "Release held; asked Zigbee2MQTT to cancel the schedule")
+				a.Stop = cmp.Or(a.Stop, releaseHeld)
+				return j.unschedule(a, now, tx, "Asked Zigbee2MQTT to cancel the schedule: "+a.Stop)
 			case j.yielding(m, a, now):
 				a.Yield = true
 				return j.unschedule(a, now, tx, "Mains device ready; asked Zigbee2MQTT to cancel the schedule")
@@ -439,10 +444,15 @@ func (j *Journal) progress(m *Mesh, a *Attempt, now time.Time, tx string) *Reque
 			a.ReadState, a.ReadRestore = false, false
 			return read(d)
 		}
-	case sent, updating:
+	case sent, updating, aborting:
+		if req := j.interrupt(a, d, now); req != nil {
+			return req
+		}
 		switch {
+		case a.Stage == aborting && d.Reported && !d.occupied() && d.Installed != a.Target:
+			j.aborted(a, now)
 		case now.Sub(a.Since) < patience:
-		case a.Stage == updating && d.Offline:
+		case a.Stage != sent && d.Offline:
 			j.hold(a, now, "offline since its transfer")
 		case d.occupied():
 		default:
@@ -451,6 +461,34 @@ func (j *Journal) progress(m *Mesh, a *Attempt, now time.Time, tx string) *Reque
 	default:
 	}
 	return nil
+}
+
+// Zigbee2MQTT acknowledges an abort even when no blocks are transferring, then forgets the transfer, so a repeated
+// abort cannot stop it.
+func (j *Journal) interrupt(a *Attempt, d *Observation, now time.Time) *Request {
+	if !a.Owned || !d.Actuator || a.Stage == aborting {
+		return nil
+	}
+	switch {
+	case a.Stop != "":
+	case d.lastUse.After(a.Started):
+		a.Stop = "device used"
+	case j.release(a.Release).Hold != "":
+		a.Stop = releaseHeld
+	default:
+		return nil
+	}
+	if d.Phase != updating || d.transferred >= 100 {
+		return nil
+	}
+	a.Stage, a.ReadAt = aborting, now
+	j.note(now, a.Address, "", "Asked Zigbee2MQTT to abort the transfer: "+a.Stop)
+	return command(a, "update/abort")
+}
+
+func (j *Journal) aborted(a *Attempt, now time.Time) {
+	j.note(now, a.Address, deferred, "Transfer aborted: "+a.Stop)
+	j.end(a)
 }
 
 // Response handles only replies belonging to the outstanding transaction. A status other than "ok" describes the
@@ -475,7 +513,11 @@ func (j *Journal) Response(op, status, tx string, now time.Time) {
 			j.cooldown(a, now, "Unused schedule canceled")
 		}
 	case opSchedule, "update":
-		if a.Stage != sent && a.Stage != updating {
+		if a.Stage != sent && a.Stage != updating && a.Stage != aborting {
+			return
+		}
+		if status != "ok" && a.Stage == aborting {
+			j.aborted(a, now)
 			return
 		}
 		if status != "ok" {
@@ -569,7 +611,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 			j.advance(a, now, recovering)
 			a.Since = now
 		case d.Phase == updating:
-			if a.Stage != updating {
+			if a.Stage != updating && a.Stage != aborting {
 				j.advance(a, now, updating)
 			}
 		case d.Phase == scheduled && a.Stage == sent:
@@ -578,10 +620,13 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 			a.Stage = scheduled
 			j.note(now, a.Address, "", "Transfer stopped early; the schedule remains")
 		case !retained && before.Phase == updating && d.Phase == available && d.Installed != a.Target:
-			if a.Owned && d.PowerSource == battery {
+			switch {
+			case a.Stage == aborting:
+				j.aborted(a, now)
+			case a.Owned && d.PowerSource == battery:
 				a.Stage = scheduled
 				j.note(now, a.Address, "", "Transfer stopped early; the schedule remains")
-			} else {
+			default:
 				j.cooldown(a, now, fmt.Sprintf("Transfer stopped before firmware %d was installed", a.Target))
 			}
 		default:
@@ -662,7 +707,7 @@ type outlook struct {
 }
 
 var stageLabels = map[string]string{
-	checking: "Checking", sent: "Requested", scheduled: "Scheduled", canceling: "Canceling",
+	checking: "Checking", sent: "Requested", scheduled: "Scheduled", canceling: "Canceling", aborting: "Aborting",
 	updating: "Updating", recovering: "Verifying",
 }
 
@@ -793,6 +838,10 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 		if a.Refusal != "" {
 			o.detail += " Last request refused: " + a.Refusal + "."
 		}
+	case aborting:
+		o.headline = "Aborting the update of " + name
+		o.detail = "Stopping: " + a.Stop + ". Abort requested " + clock(now, a.ReadAt) +
+			". A transfer that finishes anyway is verified as usual."
 	case recovering:
 		proof := "a fresh report"
 		switch {
@@ -815,6 +864,9 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 		if !a.Owned {
 			o.detail += " Started outside Zota."
 		}
+	}
+	if a.Stop != "" && a.Owned && d.Actuator && (a.Stage == sent || a.Stage == updating) {
+		o.detail += " Stopping: " + a.Stop + "; aborts while blocks are still transferring."
 	}
 }
 
