@@ -20,7 +20,10 @@ import (
 	"time"
 )
 
-const previous = "previous"
+const (
+	previous    = "previous"
+	releaseHeld = "release held"
+)
 
 // Device holds the observations used to select one firmware recipient.
 type Device struct {
@@ -93,7 +96,7 @@ func (d Device) blockers(now time.Time, release Release, retry time.Time) []bloc
 		reasons = append(reasons, blocker{label: "Offline", detail: "offline"})
 	}
 	if release.Hold != "" {
-		reasons = append(reasons, blocker{label: "On hold", detail: "release held"})
+		reasons = append(reasons, blocker{label: "On hold", detail: releaseHeld})
 	}
 	if now.Before(retry) {
 		reasons = append(reasons, blocker{label: "Cooldown", detail: "device cooldown", until: retry})

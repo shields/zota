@@ -113,7 +113,7 @@ limitations under the License.
     .model { font-size: .78rem; margin-top: .1rem; }
     .verdict { justify-self: start; border-radius: 2rem; background: var(--subtle); color: var(--muted); padding: .17rem .58rem; font-size: .76rem; font-weight: 620; }
     .verdict:is([data-state="Quiet hour"], [data-state="Cooldown"], [data-state="Rollout wait"]) { color: var(--wait); background: var(--wait-bg); }
-    .verdict:is([data-state="In use"], [data-state="Updating"], [data-state="Scheduled"], [data-state="Checking"], [data-state="Requested"], [data-state="Canceling"], [data-state="Verifying"]) { color: var(--accent); background: var(--active-bg); }
+    .verdict:is([data-state="In use"], [data-state="Updating"], [data-state="Scheduled"], [data-state="Checking"], [data-state="Requested"], [data-state="Canceling"], [data-state="Aborting"], [data-state="Verifying"]) { color: var(--accent); background: var(--active-bg); }
     .verdict:is([data-state="On hold"], [data-state="Low battery"], [data-state="Restore setting"], [data-state="No report"]) { color: var(--alert); background: var(--alert-bg); }
     [data-eligible="true"] .verdict { color: var(--good); background: var(--good-bg); }
     .reason { font-size: .9rem; overflow-wrap: anywhere; }
