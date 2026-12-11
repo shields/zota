@@ -62,7 +62,7 @@ Observe mode needs read access to `zota/state`, the bridge state, devices and gr
 
 Each brace-delimited operation above represents a separate topic in a broker ACL. The controller addresses reads by IEEE address. Its account needs no device `/set` permission. Verify read access to the checkpoint and device traffic when commissioning the broker. Some brokers silently filter subscriptions.
 
-After investigating a release hold, an operator can publish the exact release key shown on the status page as a plain, non-retained payload to `zota/resume`. Give this permission to a separate operator account. Resuming clears the release’s history so pacing starts with a new first recovery.
+After investigating a release hold, an operator can publish the exact release key shown on the status page as a plain, non-retained payload to `zota/resume`. Give this permission to a separate operator account. Resuming clears the release’s history so pacing starts with a new first recovery. A hold also ends without an operator when Zota later verifies the device that caused it on the held firmware, such as after an update from the Zigbee2MQTT frontend. The release keeps its history, including that recovery. A hold that more than one device caused stays until an operator resumes the release.
 
 `GET /healthz` checks the HTTP process. `GET /readyz` returns 200 once bridge inventory and group metadata are available and checkpoint synchronization is complete in apply mode. `GET /metrics` exposes gauges for held releases, active attempts and eligible devices. `GET /events` streams updates for the status page.
 

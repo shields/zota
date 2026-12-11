@@ -268,7 +268,7 @@ limitations under the License.
   <div class="plan">
     {{if .Waiting}}<section class="notice"><h2>Waiting for</h2><ul>{{range .Waiting}}<li>{{.}}</li>{{end}}</ul>{{if .WaitingMore}}<small>and {{.WaitingMore}} more in the rollout queue</small>{{end}}</section>{{end}}
     {{if .Queue}}<section class="notice"><h2>Up next</h2><ol>{{range .Queue}}<li>{{.}}</li>{{end}}</ol>{{if .QueueMore}}<small>and {{.QueueMore}} more</small>{{end}}</section>{{end}}
-    {{if .Holds}}<section class="notice"><h2>Held releases</h2><ul>{{range .Holds}}<li><code>{{.Key}}</code> · {{.Reason}}</li>{{end}}</ul><small>To resume a release, publish its key to zota/resume.</small></section>{{end}}
+    {{if .Holds}}<section class="notice"><h2>Held releases</h2><ul>{{range .Holds}}<li><code>{{.Key}}</code> · {{.Reason}}</li>{{end}}</ul><small>To resume a release, publish its key to zota/resume, or update the device named in its hold to that firmware outside Zota. A hold that more than one device caused needs zota/resume.</small></section>{{end}}
     {{if .Releases}}<section class="notice"><h2>Firmware rollouts</h2><ul>{{range .Releases}}<li><strong>{{.Name}}</strong> · {{.Progress}}<br>{{.Outlook}}</li>{{end}}</ul></section>{{end}}
   </div>
   {{end}}

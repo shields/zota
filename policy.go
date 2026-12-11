@@ -36,6 +36,8 @@ type Release struct {
 	Recovered map[string]bool
 	Last      time.Time
 	Hold      string
+	// Shared marks a hold that more than one device has caused, so no single device's recovery lifts it.
+	Shared bool `json:",omitzero"`
 }
 
 // Key returns an unambiguous key even for names containing separators.
@@ -50,6 +52,11 @@ func (r *Release) Verify(address string, now time.Time) {
 		r.Recovered[address] = true
 		r.Last = now
 	}
+}
+
+func (r *Release) holder() (address, reason string) {
+	address, reason, _ = strings.Cut(r.Hold, ": ")
+	return address, reason
 }
 
 func pause(recovered int) time.Duration {
