@@ -104,7 +104,7 @@ func TestStandbySwitch(t *testing.T) {
 	before := *d
 	d.Phase = updating
 	manual.Report(&m, d, before, ReportEvent{}, now)
-	if manual.Active.ExpectedRestore != "on" {
+	if manual.attempt(d.Address).ExpectedRestore != "on" {
 		t.Fatal(manual)
 	}
 	d.Phase = available

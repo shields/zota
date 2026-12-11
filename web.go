@@ -50,15 +50,15 @@ type HistoryRow struct{ At, Device, Text, Kind string }
 
 // Status is an immutable snapshot for HTTP readers.
 type Status struct {
-	Mode, Decision, Detail, Attempt, Updated, Version string
-	Ready                                             bool
-	Waiting, Queue                                    []string
-	WaitingMore, QueueMore                            int
-	Devices                                           []DeviceRow
-	Holds                                             []HoldRow
-	Releases                                          []ReleaseRow
-	History, Older                                    []HistoryRow
-	Uptime                                            time.Duration
+	Mode, Decision, Detail, Updated, Version string
+	Ready                                    bool
+	Attempts, Waiting, Queue                 []string
+	WaitingMore, QueueMore                   int
+	Devices                                  []DeviceRow
+	Holds                                    []HoldRow
+	Releases                                 []ReleaseRow
+	History, Older                           []HistoryRow
+	Uptime                                   time.Duration
 }
 
 // Web serves the latest snapshot and signals connected browsers on changes.
@@ -128,14 +128,10 @@ func (s Status) EligibleCount() int {
 
 func (w *Web) metrics(rw http.ResponseWriter, _ *http.Request) {
 	s, _ := w.snapshot()
-	active := 0
-	if s.Attempt != "" {
-		active = 1
-	}
 	rw.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, err := fmt.Fprintf(rw, "# TYPE zota_held_releases gauge\nzota_held_releases %d\n"+
 		"# TYPE zota_active_attempt gauge\nzota_active_attempt %d\n"+
-		"# TYPE zota_eligible_devices gauge\nzota_eligible_devices %d\n", len(s.Holds), active, s.EligibleCount())
+		"# TYPE zota_eligible_devices gauge\nzota_eligible_devices %d\n", len(s.Holds), len(s.Attempts), s.EligibleCount())
 	if err != nil {
 		return
 	}

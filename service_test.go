@@ -66,6 +66,11 @@ func TestService(t *testing.T) {
 	for _, bad := range []string{
 		"bad", "{}", `{"Releases":{"x":null},"Cooldowns":{}}`,
 		`{"Releases":{},"Cooldowns":{},"Active":{}}`,
+		`{"Releases":{},"Cooldowns":{},"Outside":{"a":null}}`,
+		`{"Releases":{},"Cooldowns":{},"Outside":{"a":{"Address":"a"}}}`,
+		`{"Releases":{},"Cooldowns":{},"Outside":{"a":{"Address":"b","Release":"P"}}}`,
+		`{"Releases":{},"Cooldowns":{},"Outside":{"a":{"Address":"a","Release":"P","Owned":true}}}`,
+		`{"Releases":{},"Cooldowns":{},"Active":{"Address":"a","Release":"P"},"Outside":{"a":{"Address":"a","Release":"P"}}}`,
 	} {
 		if handle(stateTopic, bad, true) == nil {
 			t.Fatal(bad)
@@ -168,6 +173,23 @@ func TestEncodeRejectsUnsupported(t *testing.T) {
 	encode(make(chan int))
 }
 
+func TestEncodeOmitsEmptyOptionalFields(t *testing.T) {
+	t.Parallel()
+	j := NewJournal()
+	j.Releases["x"] = &Release{Hold: "a: held"}
+	if got := string(encode(j)); strings.Contains(got, "Outside") || strings.Contains(got, "Shared") {
+		t.Fatal(got)
+	}
+	j.Releases["x"].Shared = true
+	if !strings.Contains(string(encode(j)), `"Shared":true`) {
+		t.Fatal(string(encode(j)))
+	}
+	j.Outside = map[string]*Attempt{"a": {Address: "a", Release: "P"}}
+	if !strings.Contains(string(encode(j)), `"Outside":{"a":`) {
+		t.Fatal(string(encode(j)))
+	}
+}
+
 func TestRestoreRestartsRecovery(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -177,6 +199,9 @@ func TestRestoreRestartsRecovery(t *testing.T) {
 		Address: "a", Release: "P", Stage: recovering, Since: now.Add(-59 * time.Minute), ReadAt: now.Add(-time.Second),
 		ReadState: true, ReadRestore: true,
 	}
+	outside := *j.Active
+	outside.Address = "b"
+	j.Outside = map[string]*Attempt{"b": &outside}
 	for _, mode := range []string{"apply", "observe"} {
 		s, err := Start(ctx, new(fakeBroker), new(Web), mode, "z")
 		if err != nil {
@@ -185,10 +210,11 @@ func TestRestoreRestartsRecovery(t *testing.T) {
 		if err := s.Handle(ctx, Packet{stateTopic, encode(j), true}, now); err != nil {
 			t.Fatal(err)
 		}
-		a := s.Journal.Active
-		restarted := a.Since.Equal(now) && a.ReadAt.IsZero() && !a.ReadState && !a.ReadRestore && a.Uncertain
-		if restarted != (mode == "apply") {
-			t.Fatal(mode, a)
+		for _, a := range []*Attempt{s.Journal.Active, s.Journal.Outside["b"]} {
+			restarted := a.Since.Equal(now) && a.ReadAt.IsZero() && !a.ReadState && !a.ReadRestore && a.Uncertain
+			if restarted != (mode == "apply") {
+				t.Fatal(mode, a)
+			}
 		}
 	}
 }
@@ -206,6 +232,9 @@ func TestReplayRestartsRecovery(t *testing.T) {
 		Address: "a", Release: "P", Stage: recovering, Since: now.Add(-59 * time.Minute), ReadAt: now.Add(-time.Second),
 		ReadState: true, ReadRestore: true,
 	}
+	outside := *s.Journal.Active
+	outside.Address = "b"
+	s.Journal.Outside = map[string]*Attempt{"b": &outside}
 	for i, p := range []Packet{
 		{root + "bridge/state", []byte(`{"state":"online"}`), true},
 		{root + "bridge/devices", []byte(catalog), true},
@@ -214,10 +243,11 @@ func TestReplayRestartsRecovery(t *testing.T) {
 		if err := s.Handle(ctx, p, now); err != nil {
 			t.Fatal(err)
 		}
-		a := s.Journal.Active
-		restarted := a.Since.Equal(now) && a.ReadAt.IsZero() && !a.ReadState && !a.ReadRestore && a.Uncertain
-		if restarted != (i == 2) {
-			t.Fatal(p.Topic, a)
+		for _, a := range []*Attempt{s.Journal.Active, s.Journal.Outside["b"]} {
+			restarted := a.Since.Equal(now) && a.ReadAt.IsZero() && !a.ReadState && !a.ReadRestore && a.Uncertain
+			if restarted != (i == 2) {
+				t.Fatal(p.Topic, a)
+			}
 		}
 	}
 }

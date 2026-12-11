@@ -60,7 +60,7 @@ var milestones = map[string]string{
 // Attempt is recorded before sending any request that can start firmware transfer.
 type Attempt struct {
 	Address, Release, Stage, Transaction, Expected string
-	Refusal                                        string
+	Refusal, Stop                                  string
 	Target                                         uint32
 	Started, Since, ReadAt                         time.Time
 	Owned                                          bool
@@ -96,6 +96,7 @@ type Event struct {
 // Journal is the single retained checkpoint for the active writer.
 type Journal struct {
 	Active            *Attempt
+	Outside           map[string]*Attempt `json:",omitempty"`
 	Releases          map[string]*Release
 	Cooldowns         map[string]time.Time
 	LastProbe         time.Time
@@ -112,6 +113,32 @@ func NewJournal() Journal {
 type Request struct {
 	Topic string
 	Body  map[string]any
+}
+
+func (j *Journal) attempts() []*Attempt {
+	var all []*Attempt
+	if j.Active != nil {
+		all = append(all, j.Active)
+	}
+	for _, address := range slices.Sorted(maps.Keys(j.Outside)) {
+		all = append(all, j.Outside[address])
+	}
+	return all
+}
+
+func (j *Journal) attempt(address string) *Attempt {
+	if j.Active != nil && j.Active.Address == address {
+		return j.Active
+	}
+	return j.Outside[address]
+}
+
+func (j *Journal) end(a *Attempt) {
+	if j.Active == a {
+		j.Active = nil
+		return
+	}
+	delete(j.Outside, a.Address)
 }
 
 func (j *Journal) release(key string) Release {
@@ -211,7 +238,7 @@ func (j *Journal) rankedDevices(m *Mesh, now time.Time) []rankedDevice {
 }
 
 func (j *Journal) candidate(m *Mesh, now time.Time) *Observation {
-	if !m.Ready() || j.Active != nil || meshBusy(m) {
+	if !m.Ready() || len(j.attempts()) > 0 || meshBusy(m) {
 		return nil
 	}
 	devices := j.rankedDevices(m, now)
@@ -253,7 +280,7 @@ func (j *Journal) verify(a *Attempt, now time.Time, caveat string) {
 		caveat += "; lifted hold: " + reason
 	}
 	j.note(now, a.Address, verified, fmt.Sprintf("Verified on firmware %d", a.Target)+caveat)
-	j.Active = nil
+	j.end(a)
 }
 
 func (j *Journal) hold(a *Attempt, now time.Time, reason string) {
@@ -263,55 +290,56 @@ func (j *Journal) hold(a *Attempt, now time.Time, reason string) {
 	}
 	r.Hold = fmt.Sprintf("%s: %s", a.Address, reason)
 	j.note(now, a.Address, held, "Release held: "+reason)
-	j.Active = nil
+	j.end(a)
 }
 
-func (j *Journal) cooldown(now time.Time, reason string) {
-	j.note(now, j.Active.Address, deferred, reason+"; retrying after 7 days")
-	j.Cooldowns[j.Active.Address] = now.Add(retryDelay)
-	j.Active = nil
+func (j *Journal) cooldown(a *Attempt, now time.Time, reason string) {
+	j.note(now, a.Address, deferred, reason+"; retrying after 7 days")
+	j.Cooldowns[a.Address] = now.Add(retryDelay)
+	j.end(a)
 }
 
-func (j *Journal) abandon(now time.Time, reason string) {
-	j.note(now, j.Active.Address, "", "Preflight stopped: "+reason)
-	j.Active = nil
+func (j *Journal) abandon(a *Attempt, now time.Time, reason string) {
+	j.note(now, a.Address, "", "Preflight stopped: "+reason)
+	j.end(a)
 }
 
-func (j *Journal) yield(now time.Time) {
-	j.note(now, j.Active.Address, "", "Schedule canceled for a mains device")
-	j.Cooldowns[j.Active.Address] = now.Add(yieldDelay)
-	j.Active = nil
+func (j *Journal) yield(a *Attempt, now time.Time) {
+	j.note(now, a.Address, "", "Schedule canceled for a mains device")
+	j.Cooldowns[a.Address] = now.Add(yieldDelay)
+	j.end(a)
 }
 
-func (j *Journal) unschedule(now time.Time, tx, text string) *Request {
-	a := j.Active
+func (j *Journal) unschedule(a *Attempt, now time.Time, tx, text string) *Request {
 	a.ReadAt, a.Stage, a.Transaction = now, canceling, tx
 	j.note(now, a.Address, "", text)
 	return command(a, "unschedule")
 }
 
-func (j *Journal) preempted(m *Mesh, now time.Time) bool {
+func (j *Journal) preempted(m *Mesh, a *Attempt, now time.Time) bool {
+	if len(j.attempts()) > 1 {
+		return false
+	}
 	for _, d := range m.Devices {
-		if d.Address != j.Active.Address && (d.occupied() || d.silent()) {
+		if d.Address != a.Address && (d.occupied() || d.silent()) {
 			return false
 		}
 	}
 	for _, item := range j.rankedDevices(m, now) {
-		if item.device.Address != j.Active.Address {
+		if item.device.Address != a.Address {
 			return len(item.reasons) == 0 && item.device.PowerSource != battery
 		}
 	}
 	return false
 }
 
-func (j *Journal) yielding(m *Mesh, now time.Time) bool {
-	a := j.Active
-	return a != nil && a.Owned && (a.Yield || a.Stage == scheduled && j.preempted(m, now))
+func (j *Journal) yielding(m *Mesh, a *Attempt, now time.Time) bool {
+	return a != nil && a.Owned && (a.Yield || a.Stage == scheduled && j.preempted(m, a, now))
 }
 
-func (j *Journal) advance(now time.Time, stage string) {
-	j.Active.Stage, j.Active.Yield, j.Active.Refusal = stage, false, ""
-	j.note(now, j.Active.Address, "", milestones[stage])
+func (j *Journal) advance(a *Attempt, now time.Time, stage string) {
+	a.Stage, a.Yield, a.Refusal, a.Stop = stage, false, "", ""
+	j.note(now, a.Address, "", milestones[stage])
 }
 
 // Tick advances one operation using only observations from this connection.
@@ -319,59 +347,11 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 	if !m.Ready() {
 		return nil
 	}
-	if a := j.Active; a != nil {
-		d := m.Devices[a.Address]
-		if d == nil {
-			if now.Sub(a.Since) >= patience {
-				j.note(now, a.Address, "", "Left the inventory during its update; not verified")
-				j.Active = nil
+	if attempts := j.attempts(); len(attempts) > 0 {
+		for _, a := range attempts {
+			if req := j.progress(m, a, now, tx); req != nil {
+				return req
 			}
-			return nil
-		}
-		switch a.Stage {
-		case checking:
-			if now.Sub(a.Since) > preflightLimit {
-				j.cooldown(now, "No report within a minute of preflight")
-			}
-		case scheduled, canceling:
-			if !d.Reported {
-				return nil
-			}
-			if now.Sub(a.Since) < patience {
-				if j.yielding(m, now) && now.Sub(a.ReadAt) >= time.Minute {
-					a.Yield = true
-					return j.unschedule(now, tx, "Mains device ready; asked Zigbee2MQTT to cancel the schedule")
-				}
-				return nil
-			}
-			a.Yield = false
-			if d.Phase == idle && d.Installed != a.Target {
-				j.cooldown(now, fmt.Sprintf("Schedule ended without installing firmware %d", a.Target))
-				return nil
-			}
-			if a.Owned && (d.Phase == scheduled || d.Phase == available) && now.Sub(a.ReadAt) >= time.Hour {
-				return j.unschedule(now, tx, "Schedule unused for 48 hours; asked Zigbee2MQTT to cancel it")
-			}
-		case recovering:
-			if now.Sub(a.Since) >= recoveryLimit(d) {
-				j.hold(a, now, a.unrecovered(d))
-				return nil
-			}
-			if d.Actuator && a.reads(d) && d.Online && now.Sub(a.ReadAt) >= time.Minute {
-				a.ReadAt = now
-				a.ReadState, a.ReadRestore = false, false
-				return read(d)
-			}
-		case sent, updating:
-			switch {
-			case now.Sub(a.Since) < patience:
-			case a.Stage == updating && d.Offline:
-				j.hold(a, now, "offline since its transfer")
-			case d.occupied():
-			default:
-				j.cooldown(now, fmt.Sprintf("Firmware %d not installed within 48 hours", a.Target))
-			}
-		default:
 		}
 		return nil
 	}
@@ -408,6 +388,69 @@ func (j *Journal) Tick(m *Mesh, now time.Time, tx string) *Request {
 	return command(a, opSchedule)
 }
 
+func (j *Journal) progress(m *Mesh, a *Attempt, now time.Time, tx string) *Request {
+	d := m.Devices[a.Address]
+	if d == nil {
+		if now.Sub(a.Since) >= patience {
+			j.note(now, a.Address, "", "Left the inventory during its update; not verified")
+			j.end(a)
+		}
+		return nil
+	}
+	switch a.Stage {
+	case checking:
+		if now.Sub(a.Since) > preflightLimit {
+			j.cooldown(a, now, "No report within a minute of preflight")
+		}
+	case scheduled, canceling:
+		if !d.Reported {
+			return nil
+		}
+		if now.Sub(a.Since) < patience {
+			switch {
+			case now.Sub(a.ReadAt) < time.Minute:
+			case a.Owned && (a.Stop != "" || j.release(a.Release).Hold != ""):
+				a.Stop = "release held"
+				return j.unschedule(a, now, tx, "Release held; asked Zigbee2MQTT to cancel the schedule")
+			case j.yielding(m, a, now):
+				a.Yield = true
+				return j.unschedule(a, now, tx, "Mains device ready; asked Zigbee2MQTT to cancel the schedule")
+			default:
+			}
+			return nil
+		}
+		a.Yield = false
+		if d.Phase == idle && d.Installed != a.Target {
+			j.cooldown(a, now, fmt.Sprintf("Schedule ended without installing firmware %d", a.Target))
+			return nil
+		}
+		if a.Owned && (d.Phase == scheduled || d.Phase == available) && now.Sub(a.ReadAt) >= time.Hour {
+			return j.unschedule(a, now, tx, "Schedule unused for 48 hours; asked Zigbee2MQTT to cancel it")
+		}
+	case recovering:
+		if now.Sub(a.Since) >= recoveryLimit(d) {
+			j.hold(a, now, a.unrecovered(d))
+			return nil
+		}
+		if d.Actuator && a.reads(d) && d.Online && now.Sub(a.ReadAt) >= time.Minute {
+			a.ReadAt = now
+			a.ReadState, a.ReadRestore = false, false
+			return read(d)
+		}
+	case sent, updating:
+		switch {
+		case now.Sub(a.Since) < patience:
+		case a.Stage == updating && d.Offline:
+			j.hold(a, now, "offline since its transfer")
+		case d.occupied():
+		default:
+			j.cooldown(a, now, fmt.Sprintf("Firmware %d not installed within 48 hours", a.Target))
+		}
+	default:
+	}
+	return nil
+}
+
 // Response handles only replies belonging to the outstanding transaction. A status other than "ok" describes the
 // failure.
 func (j *Journal) Response(op, status, tx string, now time.Time) {
@@ -421,24 +464,27 @@ func (j *Journal) Response(op, status, tx string, now time.Time) {
 		case a.Stage != canceling:
 		case status != "ok":
 			a.Refusal = status
+		case a.Stop != "":
+			j.note(now, a.Address, "", "Schedule canceled: "+a.Stop)
+			j.end(a)
 		case a.Yield:
-			j.yield(now)
+			j.yield(a, now)
 		default:
-			j.cooldown(now, "Unused schedule canceled")
+			j.cooldown(a, now, "Unused schedule canceled")
 		}
 	case opSchedule, "update":
 		if a.Stage != sent && a.Stage != updating {
 			return
 		}
 		if status != "ok" {
-			j.cooldown(now, "Zigbee2MQTT refused the "+op+" request ("+status+")")
+			j.cooldown(a, now, "Zigbee2MQTT refused the "+op+" request ("+status+")")
 			return
 		}
 		a.Since = now
 		if op == opSchedule {
-			j.advance(now, scheduled)
+			j.advance(a, now, scheduled)
 		} else {
-			j.advance(now, recovering)
+			j.advance(a, now, recovering)
 		}
 	default:
 	}
@@ -477,17 +523,20 @@ func (a *Attempt) reads(d *Observation) bool { return a.Expected != "" || d.Rest
 // Report advances recovery from device-originated evidence or retained bridge state.
 func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event ReportEvent, now time.Time) *Request {
 	fields, retained := event.Fields, event.Retained
-	a := j.Active
+	a := j.attempt(d.Address)
 	if a == nil && !retained && before.Available && before.Target > before.Installed &&
 		(d.Phase == updating || d.Installed == before.Target) {
 		a = &Attempt{
 			Address: d.Address, Release: before.Key(), Stage: updating, Expected: before.Output,
 			ExpectedRestore: before.Restore, Target: before.Target, Started: now, Since: now,
 		}
-		j.Active = a
+		if j.Outside == nil {
+			j.Outside = map[string]*Attempt{}
+		}
+		j.Outside[a.Address] = a
 		j.note(now, a.Address, "", fmt.Sprintf("Update to firmware %d started outside Zota", a.Target))
 	}
-	if a == nil || a.Address != d.Address {
+	if a == nil {
 		return nil
 	}
 	if a.Stage == checking {
@@ -496,12 +545,12 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 			return nil
 		}
 		reason := d.Reason(now, j.release(a.Release), j.Cooldowns[d.Address])
-		if reason != "" || meshBusy(m) || d.Key() != a.Release {
-			j.abandon(now, cmp.Or(reason, "another device busy or firmware target changed"))
+		if reason != "" || meshBusy(m) || len(j.attempts()) > 1 || d.Key() != a.Release {
+			j.abandon(a, now, cmp.Or(reason, "another device busy or being verified, or firmware target changed"))
 			return nil
 		}
 		if d.Restore != cmp.Or(a.ExpectedRestore, previous) || d.Output != a.Expected {
-			j.abandon(now, "output or restore setting changed")
+			j.abandon(a, now, "output or restore setting changed")
 			return nil
 		}
 		if a.Expected == "ON" && !a.ReadPower {
@@ -515,14 +564,14 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 	if a.Stage != recovering {
 		switch {
 		case d.runs(a.Target):
-			j.advance(now, recovering)
+			j.advance(a, now, recovering)
 			a.Since = now
 		case d.Phase == updating:
 			if a.Stage != updating {
-				j.advance(now, updating)
+				j.advance(a, now, updating)
 			}
 		case d.Phase == scheduled && a.Stage == sent:
-			j.advance(now, scheduled)
+			j.advance(a, now, scheduled)
 		case d.Phase == scheduled && a.Stage == updating && a.Owned && d.PowerSource == battery:
 			a.Stage = scheduled
 			j.note(now, a.Address, "", "Transfer stopped early; the schedule remains")
@@ -531,7 +580,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 				a.Stage = scheduled
 				j.note(now, a.Address, "", "Transfer stopped early; the schedule remains")
 			} else {
-				j.cooldown(now, fmt.Sprintf("Transfer stopped before firmware %d was installed", a.Target))
+				j.cooldown(a, now, fmt.Sprintf("Transfer stopped before firmware %d was installed", a.Target))
 			}
 		default:
 		}
@@ -563,8 +612,7 @@ func (j *Journal) Report(m *Mesh, d *Observation, before Observation, event Repo
 
 // UserCommand tracks intended output while an actuator is being upgraded.
 func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any, now time.Time) {
-	a := j.Active
-	if a == nil || temperatureOnly(fields) {
+	if temperatureOnly(fields) {
 		return
 	}
 	target, _, ok := strings.Cut(topic+"/", "/set/")
@@ -576,11 +624,16 @@ func (j *Journal) UserCommand(m *Mesh, topic string, fields map[string]any, now 
 		prefix, _, _ := strings.CutLast(target, "/")
 		ids = m.routes[prefix]
 	}
-	if !slices.Contains(ids, a.Address) {
-		return
+	for _, a := range j.attempts() {
+		if slices.Contains(ids, a.Address) {
+			j.intend(a, fields, now)
+		}
 	}
+}
+
+func (j *Journal) intend(a *Attempt, fields map[string]any, now time.Time) {
 	if a.Stage == checking {
-		j.abandon(now, "device used")
+		j.abandon(a, now, "device used")
 		return
 	}
 	state := strings.ToUpper(stringValue(fields[stateField]))
@@ -666,7 +719,10 @@ func when(now, t time.Time) string {
 	return clock(now, t) + " (" + span(now.Sub(t)) + " ago)"
 }
 
-const promptly = "acts at its next check"
+const (
+	promptly  = "acts at its next check"
+	yieldNote = " Yields to an eligible mains device, then is rescheduled."
+)
 
 func expiry(now, at time.Time, condition, action, overdue string) string {
 	if at.After(now) {
@@ -687,7 +743,7 @@ func (a *Attempt) outlook(m *Mesh, now time.Time) outlook {
 			expiry(now, a.Since.Add(patience), "still missing", "ends the attempt unverified", promptly)
 	}
 	if d != nil && a.Owned && a.Stage == scheduled {
-		o.detail += " Yields to an eligible mains device, then is rescheduled."
+		o.detail += yieldNote
 	}
 	if a.Yield {
 		o.brief = "starts once the schedule for " + name + " is canceled"
@@ -722,9 +778,15 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 		o.headline = "Canceling the unused schedule for " + name
 		o.detail = "Not collected within 48 h. Cancel requested " + clock(now, a.ReadAt) +
 			", repeated hourly until confirmed. Retries " + name + " in 7 days."
-		if a.Yield {
+		switch {
+		case a.Stop != "":
+			o.headline = "Canceling the schedule for " + name
+			o.detail = "Stopping: " + a.Stop + ". Cancel requested " + clock(now, a.ReadAt) +
+				", repeated every minute until confirmed."
+		case a.Yield:
 			o.detail = "A mains device is eligible. Cancel requested " + clock(now, a.ReadAt) +
 				", repeated every minute until confirmed. " + name + " is rescheduled at least 1 h later."
+		default:
 		}
 		if a.Refusal != "" {
 			o.detail += " Last request refused: " + a.Refusal + "."
@@ -813,14 +875,14 @@ type backlog struct {
 	at     time.Time
 }
 
-func (b *backlog) add(item rankedDevice, now time.Time, active *Attempt) {
+func (b *backlog) add(item rankedDevice, now time.Time, attempts []*Attempt) {
 	if b.labels == nil {
 		b.labels = map[string]int{}
 	}
 	b.count++
 	b.labels[item.reasons[0].label]++
-	// A device on the active attempt's release also waits out a pause that starts when that attempt is verified.
-	if active != nil && item.device.Key() == active.Release {
+	// A device on a tracked attempt's release also waits out a pause that starts when that attempt is verified.
+	if slices.ContainsFunc(attempts, func(a *Attempt) bool { return item.device.Key() == a.Release }) {
 		return
 	}
 	if at := item.earliest(); at.After(now) && (b.first == nil || at.Before(b.at)) {
@@ -852,10 +914,10 @@ func (j *Journal) blocked(ranked []rankedDevice, now time.Time) backlog {
 	for _, item := range ranked {
 		d := item.device
 		if !d.Supported || !d.Available || d.Target <= d.Installed || len(item.reasons) == 0 ||
-			(j.Active != nil && d.Address == j.Active.Address) {
+			j.attempt(d.Address) != nil {
 			continue
 		}
-		b.add(item, now, j.Active)
+		b.add(item, now, j.attempts())
 	}
 	return b
 }
@@ -874,8 +936,22 @@ func (j *Journal) outlook(m *Mesh, v View, now time.Time, ranked []rankedDevice,
 			detail: "Waiting for the broker to replay zota/state and echo zota/sync. If this lasts, check the broker's " +
 				"access rules for those topics.",
 		}
-	case j.Active != nil:
-		o := j.Active.outlook(m, now)
+	case len(j.attempts()) > 0:
+		attempts := j.attempts()
+		o := attempts[0].outlook(m, now)
+		if len(attempts) > 1 {
+			names := make([]string, len(attempts))
+			for i, a := range attempts {
+				names[i] = m.name(a.Address)
+			}
+			others := make([]string, 0, len(attempts)-1)
+			for i, a := range attempts[1:] {
+				others = append(others, names[i+1]+" ("+strings.ToLower(cmp.Or(stageLabels[a.Stage], a.Stage))+")")
+			}
+			o.brief = "waiting for " + strings.Join(names, ", ")
+			o.detail = strings.TrimSpace(strings.TrimSuffix(o.detail, yieldNote) +
+				" Also following " + strings.Join(others, ", ") + ".")
+		}
 		if len(queue) == 0 {
 			o.detail = strings.TrimSpace(o.detail + " " + waits.idle(now, "Nothing else eligible"))
 		}
@@ -927,13 +1003,14 @@ func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 	type tally struct {
 		backlog
 
-		name, working     string
+		name              string
+		working           []string
 		pending, eligible int
 	}
 	groups := map[string]*tally{}
 	for _, item := range ranked {
 		d := item.device
-		working := j.Active != nil && d.Address == j.Active.Address
+		working := j.attempt(d.Address) != nil
 		if !working && (!d.Supported || !d.Available || d.Target <= d.Installed) {
 			continue
 		}
@@ -945,11 +1022,11 @@ func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 		t.pending++
 		switch {
 		case working:
-			t.working = cmp.Or(d.Name, d.Address) + " in progress."
+			t.working = append(t.working, cmp.Or(d.Name, d.Address))
 		case len(item.reasons) == 0:
 			t.eligible++
 		default:
-			t.add(item, now, j.Active)
+			t.add(item, now, j.attempts())
 		}
 	}
 	rows := make([]ReleaseRow, 0, len(groups))
@@ -960,22 +1037,27 @@ func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 			Progress: fmt.Sprintf("%d verified · %d pending", len(r.Recovered), t.pending),
 		}
 		total := max(0, r.Next().Sub(now))
-		for done := 1; done < t.pending; done++ {
+		for done := max(len(t.working), 1); done < t.pending; done++ {
 			total += pause(len(r.Recovered) + done)
+		}
+		slices.Sort(t.working)
+		working, standing := "", " eligible."
+		switch len(t.working) {
+		case 0:
+		case 1:
+			working, standing = t.working[0]+" in progress.", " eligible, queued behind it."
+		default:
+			working, standing = strings.Join(t.working, ", ")+" in progress.", " eligible, queued behind them."
 		}
 		switch {
 		case r.Hold != "":
 			row.Outlook = "Held for review."
 		case now.Before(r.Next()):
-			row.Outlook = strings.TrimSpace(t.working + " Observing until " + when(now, r.Next()) + ".")
+			row.Outlook = strings.TrimSpace(working + " Observing until " + when(now, r.Next()) + ".")
 		case t.eligible > 0:
-			standing := " eligible."
-			if t.working != "" {
-				standing = " eligible, queued behind it."
-			}
-			row.Outlook = strings.TrimSpace(t.working + " " + deviceCount(t.eligible) + standing)
+			row.Outlook = strings.TrimSpace(working + " " + deviceCount(t.eligible) + standing)
 		default:
-			row.Outlook = strings.TrimSpace(t.working + " " + t.idle(now, "None eligible"))
+			row.Outlook = strings.TrimSpace(working + " " + t.idle(now, "None eligible"))
 		}
 		if total > 0 && r.Hold == "" {
 			row.Outlook += " Pauses total at least " + span(total) + "."
@@ -994,15 +1076,14 @@ func holdText(m *Mesh, r Release) string {
 func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 	s := Status{Mode: v.Mode, Ready: m.Ready() && v.Synced, Updated: now.UTC().Format(time.DateTime)}
 	ranked := j.rankedDevices(m, now)
-	a := j.Active
-	var operation string
-	if a != nil {
-		s.Attempt = m.name(a.Address) + " · " + a.Stage + " · since " + a.Since.UTC().Format(time.DateTime)
-		operation = a.outlook(m, now).headline
+	attempts := j.attempts()
+	for _, a := range attempts {
+		s.Attempts = append(s.Attempts,
+			m.name(a.Address)+" · "+a.Stage+" · since "+a.Since.UTC().Format(time.DateTime))
 	}
 	var queue []*Observation
 	for _, item := range ranked {
-		if len(item.reasons) == 0 && (a == nil || item.device.Address != a.Address) {
+		if len(item.reasons) == 0 && j.attempt(item.device.Address) == nil {
 			queue = append(queue, item.device)
 		}
 	}
@@ -1015,8 +1096,10 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 		count int
 	}
 	ahead := map[string]predecessor{}
-	if a != nil && !j.yielding(m, now) {
-		ahead[a.Release] = predecessor{m.name(a.Address), 1}
+	for _, a := range attempts {
+		if !j.yielding(m, a, now) {
+			ahead[a.Release] = predecessor{m.name(a.Address), ahead[a.Release].count + 1}
+		}
 	}
 	places := map[string][]string{}
 	lines := make([]string, 0, len(queue))
@@ -1104,10 +1187,11 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 			standing = "Standby load at most 0.5 W for 1 h or more"
 		}
 		switch {
-		case a != nil && d.Address == a.Address:
+		case j.attempt(d.Address) != nil:
+			a := j.attempt(d.Address)
 			row.Decision = a.Stage
 			row.Eligibility = cmp.Or(stageLabels[row.Decision], row.Decision)
-			row.Reasons = []string{operation}
+			row.Reasons = []string{a.outlook(m, now).headline}
 			leading = append(leading, row)
 			continue
 		case d.Phase == updating:

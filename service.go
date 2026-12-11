@@ -122,7 +122,12 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 					return errCheckpoint
 				}
 			}
-			if a := j.Active; a != nil {
+			for address, a := range j.Outside {
+				if a == nil || a.Address != address || a.Owned || j.Active != nil && j.Active.Address == address {
+					return errCheckpoint
+				}
+			}
+			for _, a := range j.attempts() {
 				if a.Address == "" || a.Release == "" {
 					return errCheckpoint
 				}
@@ -199,8 +204,10 @@ func (s *Service) Handle(ctx context.Context, p Packet, now time.Time) error {
 	case !p.Retained && strings.Contains(topic, "/set"):
 		_, attr, _ := strings.Cut(topic+"/", "/set/")
 		s.Journal.UserCommand(&s.Mesh, topic, commandFields(strings.TrimSuffix(attr, "/"), p.Data), now)
-	case replay && s.Journal.Active != nil:
-		s.Journal.Active.gap(now)
+	case replay:
+		for _, a := range s.Journal.attempts() {
+			a.gap(now)
+		}
 	default:
 	}
 	return s.save(ctx, prior, req)
@@ -223,7 +230,7 @@ func (s *Service) Step(ctx context.Context, now time.Time) error {
 		snapshot := s.Journal.Snapshot(&s.Mesh, View{Mode: mode, Synced: s.Synced}, now)
 		s.web.Set(snapshot)
 		if s.lastStatus.IsZero() || now.Unix()/900 != s.lastStatus.Unix()/900 {
-			slog.Info("rollout decision", "mode", mode, "decision", snapshot.Decision, "attempt", snapshot.Attempt)
+			slog.Info("rollout decision", "mode", mode, "decision", snapshot.Decision, "attempts", snapshot.Attempts)
 		}
 		s.lastStatus = now
 	}
