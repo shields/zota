@@ -343,8 +343,8 @@ func TestActiveOutlook(t *testing.T) {
 			"Update available · quiet for 1 h or more",
 		}) || s.Devices[0].Reasons[0] != "Next in line: starting now" || s.Detail != "" ||
 		s.Releases[0] != (ReleaseRow{
-			"Example P · firmware 2", "0 verified · 2 pending",
-			"2 devices eligible. Pauses total at least 24 h.",
+			Name: "Example P · firmware 2", Pending: 2,
+			Outlook: "2 devices eligible. Pauses total at least 24 h.",
 		}) {
 		t.Fatal(s)
 	}
@@ -366,7 +366,7 @@ func TestActiveOutlook(t *testing.T) {
 		{"a", updating, "Updating na 42.0%", "Installing firmware 2.", false, false},
 		{"gone", updating, "gone left the inventory during its update", "If still missing by", false, false},
 	} {
-		a.Progress = "42.0%"
+		a.Progress = new(42.0)
 		j.Active = &Attempt{
 			Address: tc.address, Release: a.Key(), Stage: tc.stage, Target: 2, Since: now.Add(-time.Hour), ReadAt: now,
 			Owned: !tc.foreign, Uncertain: tc.uncertain,
@@ -515,10 +515,11 @@ func TestIdleOutlook(t *testing.T) {
 	t.Parallel()
 	f := newOutlookFixture(t)
 	m, a, b, now := &f.m, f.a, f.b, f.now
-	a.Phase, a.Available, a.Progress = updating, false, "42.0%"
+	a.Phase, a.Available, a.Progress = updating, false, new(42.0)
 	s := f.expect("Waiting for na's update", "Nothing starts until untracked updates finish or are unscheduled in "+
 		"Zigbee2MQTT.")
-	if s.Waiting[0] != "na · updating 42.0%, untracked" || s.Devices[0].Eligibility != "Updating" {
+	if s.Waiting[0] != "na · updating 42.0%, untracked" || s.Devices[0].Eligibility != "Updating" ||
+		s.Devices[0].Transfer == nil || *s.Devices[0].Transfer != 42 {
 		t.Fatal(s)
 	}
 	a.Phase, b.Reported, b.Online = scheduled, false, false
@@ -527,7 +528,7 @@ func TestIdleOutlook(t *testing.T) {
 	if !slices.Equal(s.Waiting, []string{
 		"na · scheduled, untracked",
 		"nb · no report, offline or unconfirmed",
-	}) || s.Devices[0].Reasons[0] != "scheduled · blocks every other update" ||
+	}) || s.Devices[0].Transfer != nil || s.Devices[0].Reasons[0] != "scheduled · blocks every other update" ||
 		s.Devices[1].Reasons[0] != "no report yet · blocks every update" ||
 		s.Devices[1].Eligibility != "No report" {
 		t.Fatal(s)
@@ -604,7 +605,7 @@ func TestRecords(t *testing.T) {
 	}
 	j.Releases[a.Key()] = &Release{Recovered: map[string]bool{"z": true}, Last: now}
 	release := f.status().Releases[0]
-	if release.Progress != "1 verified · 2 pending" ||
+	if release.Verified != 1 || release.Pending != 2 || release.Total() != 3 ||
 		release.Outlook != "Observing until 2026-12-05 08:00 UTC (in 24 h). Pauses total at least 36 h." {
 		t.Fatal(release)
 	}

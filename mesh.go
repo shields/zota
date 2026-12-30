@@ -69,7 +69,7 @@ type Observation struct {
 	Phase, RestoreProperty string
 	QuietCause             string
 	LastSeen               time.Time
-	Progress               string
+	Progress               *float64
 	Reported, Offline      bool
 	lastUse                time.Time
 	lastReport             map[string]any
@@ -276,6 +276,7 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 		d.Watts = nil
 		d.LastSeen = time.Time{}
 		d.Phase = ""
+		d.Progress = nil
 		d.Installed = 0
 		d.Target = 0
 		d.Available = false
@@ -356,9 +357,9 @@ func (m *Mesh) observe(msg message, now time.Time) error {
 	}
 	if update, ok := fields["update"].(map[string]any); ok {
 		d.Phase = stringValue(update[stateField])
-		d.Progress = ""
-		if progress, valid := update["progress"].(float64); valid && d.Phase == updating {
-			d.Progress = strconv.FormatFloat(progress, 'f', 1, 64) + "%"
+		d.Progress = nil
+		if progress, valid := update["progress"].(float64); valid && d.Phase == updating && progress >= 0 && progress <= 100 {
+			d.Progress = &progress
 		}
 		var installed, target bool
 		d.Installed, installed = version(update["installed_version"])

@@ -666,6 +666,13 @@ func expiry(now, at time.Time, condition, action, overdue string) string {
 	return "Overdue since " + when(now, at) + "; " + overdue + "."
 }
 
+func (d *Observation) transferText() string {
+	if d.Progress == nil {
+		return ""
+	}
+	return fmt.Sprintf(" %.1f%%", *d.Progress)
+}
+
 func (a *Attempt) outlook(m *Mesh, now time.Time) outlook {
 	name := m.name(a.Address)
 	o := outlook{brief: "waiting for " + name}
@@ -737,7 +744,7 @@ func (a *Attempt) describe(o *outlook, d *Observation, now time.Time) {
 				"ambiguous command."
 		}
 	default:
-		o.headline = strings.TrimSpace("Updating " + name + " " + d.Progress)
+		o.headline = "Updating " + name + d.transferText()
 		o.detail = "Installing " + firmware + "."
 		if !a.Owned {
 			o.detail += " Started outside Zota."
@@ -756,7 +763,7 @@ func (m *Mesh) stalled() outlook {
 		name := cmp.Or(d.Name, d.Address)
 		switch {
 		case d.Phase == updating:
-			o.waiting = append(o.waiting, name+" · "+strings.TrimSpace("updating "+d.Progress)+", untracked")
+			o.waiting = append(o.waiting, name+" · updating"+d.transferText()+", untracked")
 			occupied++
 		case d.Phase == scheduled:
 			o.waiting = append(o.waiting, name+" · scheduled, untracked")
@@ -948,7 +955,7 @@ func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 		t, r := groups[key], j.release(key)
 		row := ReleaseRow{
 			Name:     t.name,
-			Progress: fmt.Sprintf("%d verified · %d pending", len(r.Recovered), t.pending),
+			Verified: len(r.Recovered), Pending: t.pending,
 		}
 		total := max(0, r.Next().Sub(now))
 		for done := 1; done < t.pending; done++ {
@@ -1057,6 +1064,9 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 			QuietCause: d.QuietCause, Online: d.Online, PowerSource: d.PowerSource, Last: latest[d.Address],
 			UpdateAvailable: d.Available && d.Target > d.Installed,
 		}
+		if d.Phase == updating {
+			row.Transfer = d.Progress
+		}
 		for _, b := range item.reasons {
 			reason := b.detail
 			if d.Reported && b.until.After(now) {
@@ -1102,7 +1112,7 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 			leading = append(leading, row)
 			continue
 		case d.Phase == updating:
-			row.Decision, row.Eligibility = strings.TrimSpace("updating "+d.Progress), "Updating"
+			row.Decision, row.Eligibility = "updating"+d.transferText(), "Updating"
 			row.Reasons = append([]string{row.Decision + " · blocks every other update"}, row.Reasons...)
 		case d.Phase == scheduled:
 			row.Decision, row.Eligibility = scheduled, "Scheduled"

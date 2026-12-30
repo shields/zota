@@ -239,11 +239,29 @@ func TestMesh(t *testing.T) {
 		}
 	}
 	send(name, `{"update":{"state":"updating","progress":22.37}}`, false)
-	if d.Progress != "22.4%" {
+	if d.Progress == nil || *d.Progress != 22.37 || d.transferText() != " 22.4%" {
+		t.Fatal(d.Progress)
+	}
+	for _, value := range []string{"-1", "101", "null"} {
+		send(name, `{"update":{"state":"updating","progress":`+value+`}}`, false)
+		if d.Progress != nil || d.transferText() != "" {
+			t.Fatal(value)
+		}
+	}
+	send(name, `{"update":{"state":"updating","progress":0}}`, false)
+	if d.Progress == nil || *d.Progress != 0 {
+		t.Fatal(d.Progress)
+	}
+	send(name, `{"update":{"state":"idle","progress":30}}`, false)
+	if d.Progress != nil {
+		t.Fatal(d.Progress)
+	}
+	send(name, `{"update":{"state":"updating","progress":100}}`, false)
+	if d.Progress == nil || *d.Progress != 100 {
 		t.Fatal(d.Progress)
 	}
 	send(name, "", true)
-	if d.Available || d.Reported {
+	if d.Available || d.Reported || d.Progress != nil {
 		t.Fatal(d)
 	}
 	if _, valid := version(-1); valid || stringValue(nil) != "" {
