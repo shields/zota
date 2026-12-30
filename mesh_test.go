@@ -104,7 +104,7 @@ func TestStandbySwitch(t *testing.T) {
 	before := *d
 	d.Phase = updating
 	manual.Report(&m, d, before, ReportEvent{}, now)
-	if manual.Active.ExpectedRestore != "on" {
+	if manual.attempt(d.Address).ExpectedRestore != "on" {
 		t.Fatal(manual)
 	}
 	d.Phase = available
@@ -132,6 +132,7 @@ func TestStandbySwitch(t *testing.T) {
 	j.Response("update", "ok", "check", now)
 	d.Installed = d.Target
 	d.Phase = idle
+	now = now.Add(settleDelay)
 	j.Tick(&m, now, "read")
 	now = now.Add(time.Second)
 	d.LastSeen = now
@@ -239,29 +240,11 @@ func TestMesh(t *testing.T) {
 		}
 	}
 	send(name, `{"update":{"state":"updating","progress":22.37}}`, false)
-	if d.Progress == nil || *d.Progress != 22.37 || d.transferText() != " 22.4%" {
-		t.Fatal(d.Progress)
-	}
-	for _, value := range []string{"-1", "101", "null"} {
-		send(name, `{"update":{"state":"updating","progress":`+value+`}}`, false)
-		if d.Progress != nil || d.transferText() != "" {
-			t.Fatal(value)
-		}
-	}
-	send(name, `{"update":{"state":"updating","progress":0}}`, false)
-	if d.Progress == nil || *d.Progress != 0 {
-		t.Fatal(d.Progress)
-	}
-	send(name, `{"update":{"state":"idle","progress":30}}`, false)
-	if d.Progress != nil {
-		t.Fatal(d.Progress)
-	}
-	send(name, `{"update":{"state":"updating","progress":100}}`, false)
-	if d.Progress == nil || *d.Progress != 100 {
+	if d.Progress != "22.4%" {
 		t.Fatal(d.Progress)
 	}
 	send(name, "", true)
-	if d.Available || d.Reported || d.Progress != nil {
+	if d.Available || d.Reported {
 		t.Fatal(d)
 	}
 	if _, valid := version(-1); valid || stringValue(nil) != "" {

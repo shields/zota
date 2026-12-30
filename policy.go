@@ -20,7 +20,10 @@ import (
 	"time"
 )
 
-const previous = "previous"
+const (
+	previous    = "previous"
+	releaseHeld = "release held"
+)
 
 // Device holds the observations used to select one firmware recipient.
 type Device struct {
@@ -36,6 +39,8 @@ type Release struct {
 	Recovered map[string]bool
 	Last      time.Time
 	Hold      string
+	// Shared marks a hold that more than one device has caused, so no single device's recovery lifts it.
+	Shared bool `json:",omitzero"`
 }
 
 // Key returns an unambiguous key even for names containing separators.
@@ -50,6 +55,11 @@ func (r *Release) Verify(address string, now time.Time) {
 		r.Recovered[address] = true
 		r.Last = now
 	}
+}
+
+func (r *Release) holder() (address, reason string) {
+	address, reason, _ = strings.Cut(r.Hold, ": ")
+	return address, reason
 }
 
 func pause(recovered int) time.Duration {
@@ -86,7 +96,7 @@ func (d Device) blockers(now time.Time, release Release, retry time.Time) []bloc
 		reasons = append(reasons, blocker{label: "Offline", detail: "offline"})
 	}
 	if release.Hold != "" {
-		reasons = append(reasons, blocker{label: "On hold", detail: "release held"})
+		reasons = append(reasons, blocker{label: "On hold", detail: releaseHeld})
 	}
 	if now.Before(retry) {
 		reasons = append(reasons, blocker{label: "Cooldown", detail: "device cooldown", until: retry})

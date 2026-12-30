@@ -138,7 +138,7 @@ func TestRollout(t *testing.T) {
 	if !strings.Contains(status().Decision, "prism") {
 		t.Fatal(status())
 	}
-	if tick().Topic != "a/get" || status().Attempt == "" {
+	if tick().Topic != "a/get" || len(status().Attempts) == 0 {
 		t.Fatal(j)
 	}
 	command("exhibit/set", map[string]any{"color_temp": float64(270)})
@@ -193,7 +193,7 @@ func TestRollout(t *testing.T) {
 	if j.Active.Stage != updating {
 		t.Fatal(j)
 	}
-	j.Response("update", "ok", "id", now)
+	j.Response("update", "ok", "id", now.Add(-settleDelay))
 	j.Response("update", "ok", "id", now)
 	d.Installed = d.Target
 	d.Output = "ON"
@@ -366,7 +366,7 @@ func TestActiveOutlook(t *testing.T) {
 		{"a", updating, "Updating na 42.0%", "Installing firmware 2.", false, false},
 		{"gone", updating, "gone left the inventory during its update", "If still missing by", false, false},
 	} {
-		a.Progress = new(42.0)
+		a.Progress = "42.0%"
 		j.Active = &Attempt{
 			Address: tc.address, Release: a.Key(), Stage: tc.stage, Target: 2, Since: now.Add(-time.Hour), ReadAt: now,
 			Owned: !tc.foreign, Uncertain: tc.uncertain,
@@ -511,11 +511,31 @@ func TestPacingBehindSchedule(t *testing.T) {
 	}
 }
 
+func TestTransferProgress(t *testing.T) {
+	t.Parallel()
+	d := Observation{Phase: updating}
+	if d.transferPercent() != nil {
+		t.Fatal("missing progress shown as zero")
+	}
+	for _, value := range []float64{-1, 0, 22.37, 100, 101} {
+		d.Progress = fmt.Sprintf("%.1f%%", value)
+		d.transferred = value
+		got := d.transferPercent()
+		if value < 0 || value > 100 {
+			if got != nil {
+				t.Fatal(value)
+			}
+		} else if got == nil || *got != value {
+			t.Fatal(value)
+		}
+	}
+}
+
 func TestIdleOutlook(t *testing.T) {
 	t.Parallel()
 	f := newOutlookFixture(t)
 	m, a, b, now := &f.m, f.a, f.b, f.now
-	a.Phase, a.Available, a.Progress = updating, false, new(42.0)
+	a.Phase, a.Available, a.Progress, a.transferred = updating, false, "42.0%", 42
 	s := f.expect("Waiting for na's update", "Nothing starts until untracked updates finish or are unscheduled in "+
 		"Zigbee2MQTT.")
 	if s.Waiting[0] != "na · updating 42.0%, untracked" || s.Devices[0].Eligibility != "Updating" ||
@@ -700,13 +720,13 @@ func TestRecoveryFailures(t *testing.T) {
 	before := *d
 	d.Phase = updating
 	j.Report(&m, d, before, report, now)
-	if j.Active == nil || j.Active.Owned {
+	if a := j.attempt(d.Address); j.Active != nil || a == nil || a.Owned {
 		t.Fatal("missed manual start")
 	}
 	before.Phase = updating
 	d.Phase = available
 	j.Report(&m, d, before, report, now)
-	if j.Active != nil {
+	if len(j.attempts()) != 0 {
 		t.Fatal(j)
 	}
 	stale(sent)
@@ -724,8 +744,8 @@ func TestRecoveryFailures(t *testing.T) {
 	if j.Active.Stage != recovering {
 		t.Fatal(j)
 	}
-	tick()
-	d.LastSeen = now.Add(time.Second)
+	j.Tick(&m, now.Add(settleDelay), "tx")
+	d.LastSeen = now.Add(settleDelay + time.Second)
 	d.Output = "ON"
 	j.Active.Expected = "OFF"
 	j.Report(&m, d, before, report, d.LastSeen)
@@ -748,7 +768,7 @@ func TestRecoveryFailures(t *testing.T) {
 	j.Active = nil
 	d.Phase = available
 	j.Report(&m, d, *d, ReportEvent{Retained: true}, now)
-	if j.Active != nil {
+	if len(j.attempts()) != 0 {
 		t.Fatal(j)
 	}
 	stale(checking)
@@ -933,7 +953,7 @@ func TestHoldPolicy(t *testing.T) {
 
 	d.Online, d.Actuator = true, true
 	j = attempt(recovering)
-	j.Tick(&m, now, "tx")
+	j.Tick(&m, now.Add(settleDelay), "tx")
 	j.UserCommand(&m, "a/set", map[string]any{"brightness": float64(10)}, now)
 	if a := j.Active; a.ReadAt.IsZero() || !a.Uncertain {
 		t.Fatal("ambiguous command restarted the read", a)
@@ -966,9 +986,472 @@ func TestHoldPolicy(t *testing.T) {
 			fields = map[string]any{stateField: tc.output, tc.property: tc.after}
 		}
 		j.Report(&m, d, *d, ReportEvent{Fields: fields}, now)
-		if r := j.Releases[before.Key()]; j.Active != nil || r == nil || r.Hold != "" || !r.Recovered["a"] {
-			t.Fatal("manual update without a known restore setting held", tc, j.Releases, j.Active)
+		if r := j.Releases[before.Key()]; len(j.attempts()) != 0 || r == nil || r.Hold != "" || !r.Recovered["a"] {
+			t.Fatal("manual update without a known restore setting held", tc, j.Releases, j.Outside)
 		}
+	}
+}
+
+func TestOutsideUpdateLiftsOwnHold(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	for _, tc := range []struct {
+		holder string
+		lifted bool
+	}{
+		{"a", true},
+		{"b", false},
+	} {
+		d := &Observation{
+			Name: "sensor", Address: "a", Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+			Supported: true, Available: true, Online: true, Reported: true, PowerSource: battery, Phase: available,
+		}
+		m := Mesh{
+			Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d},
+			routes: map[string][]string{"a": {"a"}},
+		}
+		j := new(NewJournal())
+		hold := tc.holder + ": reports firmware 1, not 2"
+		j.Releases[d.Key()] = &Release{Hold: hold}
+		before := *d
+		d.Phase = updating
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+		d.Installed, d.Phase = 2, idle
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+		d.LastSeen = now.Add(time.Second)
+		j.Report(&m, d, *d, ReportEvent{Fields: map[string]any{"linkquality": float64(1)}}, d.LastSeen)
+		r := j.Releases[before.Key()]
+		if len(j.attempts()) != 0 || !r.Recovered["a"] {
+			t.Fatal("outside update not verified", tc, j.Outside, r)
+		}
+		text := j.History[len(j.History)-1].Text
+		if tc.lifted && (r.Hold != "" || text != "Verified on firmware 2; lifted hold: reports firmware 1, not 2") ||
+			!tc.lifted && (r.Hold != hold || text != "Verified on firmware 2") {
+			t.Fatal(tc, r.Hold, text)
+		}
+	}
+}
+
+func TestOutsideUpdatesDuringOwnAttempt(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	device := func(addr, model, power string) *Observation {
+		return &Observation{
+			Name: addr, Address: addr, Vendor: "Example", Model: model, Installed: 1, Target: 2,
+			Supported: true, Available: true, Online: true, Reported: true, PowerSource: power, Phase: available,
+			QuietSince: now.Add(-2 * time.Hour),
+		}
+	}
+	a, b, c, e := device("a", "P", battery), device("b", "Q", "Mains"), device("c", "R", "Mains"),
+		device("e", "P", "Mains")
+	a.Phase = scheduled
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{},
+		Devices: map[string]*Observation{"a": a, "b": b, "c": c, "e": e},
+		routes:  map[string][]string{"a": {"a"}, "b": {"b"}, "c": {"c"}, "e": {"e"}},
+	}
+	j := new(NewJournal())
+	own := &Attempt{
+		Address: "a", Release: a.Key(), Stage: scheduled, Target: 2, Owned: true,
+		Started: now.Add(-2 * time.Hour), Since: now.Add(-2 * time.Hour), ReadAt: now.Add(-2 * time.Hour),
+	}
+	j.Active = own
+	j.Releases[b.Key()] = &Release{Hold: "b: reports firmware 1, not 2"}
+	for _, d := range []*Observation{b, e} {
+		before := *d
+		d.Phase = updating
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+		d.Installed, d.Phase = 2, idle
+		j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+	}
+	if j.Active != own || len(j.Outside) != 2 || j.Outside["b"].Stage != recovering || j.Outside["e"].Owned {
+		t.Fatal("outside updates not tracked during Zota's own", j.Active, j.Outside)
+	}
+	if req := j.Tick(&m, now, "tx"); req != nil || own.Stage != scheduled {
+		t.Fatal("schedule yielded while outside updates were unverified", req)
+	}
+	s := j.Snapshot(&m, View{Mode: applyMode, Synced: true}, now)
+	if len(s.Attempts) != 3 || !strings.HasSuffix(s.Detail, "Also following b (verifying), e (verifying).") ||
+		s.Releases[0].Outlook != "a, e in progress." || s.Releases[1].Outlook != "Held for review." ||
+		s.Decision != "Waiting for a to collect its update" {
+		t.Fatal(s.Attempts, s.Detail, s.Releases)
+	}
+	for _, row := range s.Devices[:3] {
+		if row.Name != "a" && row.Eligibility != "Verifying" {
+			t.Fatal(row)
+		}
+	}
+	if strings.Contains(s.Detail, "Yields") || s.Devices[3].Reasons[0] != "Next in line: waiting for a, b, e" {
+		t.Fatal(s.Detail, s.Devices[3])
+	}
+	j.UserCommand(&m, "b/set", map[string]any{stateField: "on"}, now)
+	if j.Outside["b"].Expected != "ON" || j.Outside["e"].Expected != "" || own.Expected != "" {
+		t.Fatal("command not tracked for its device's outside update", j.Outside["b"], j.Outside["e"], own)
+	}
+	for _, d := range []*Observation{e, b} {
+		d.LastSeen = now.Add(time.Second)
+		j.Report(&m, d, *d, ReportEvent{Fields: map[string]any{"linkquality": float64(1)}}, d.LastSeen)
+	}
+	if len(j.Outside) != 0 || j.Releases[b.Key()].Hold != "" || !j.Releases[b.Key()].Recovered["b"] ||
+		!j.Releases[e.Key()].Recovered["e"] {
+		t.Fatal("outside updates not verified", j.Outside, j.Releases)
+	}
+	if req := j.Tick(&m, now.Add(2*time.Second), "tx"); req == nil || req.Topic != otaPath+"unschedule" || !own.Yield {
+		t.Fatal("schedule did not yield once outside updates were verified", req)
+	}
+}
+
+func TestPausesFollowUpdatesInProgress(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	for _, tc := range []struct {
+		devices, working int
+		outlook, pacing  string
+	}{
+		{3, 2, "a, b in progress. 1 device eligible, queued behind them. Pauses total at least 12 h.", "at least 12 h"},
+		{4, 3, "a, b, c in progress. 1 device eligible, queued behind them. Pauses total at least 6 h.", "at least 6 h"},
+		{2, 2, "a, b in progress.", ""},
+	} {
+		m := Mesh{
+			Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{},
+			routes: map[string][]string{},
+		}
+		j := new(NewJournal())
+		for i := range tc.devices {
+			addr := string(rune('a' + i))
+			d := &Observation{
+				Name: addr, Address: addr, Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+				Supported: true, Available: true, Online: true, Reported: true, PowerSource: "Mains", Phase: available,
+				QuietSince: now.Add(-2 * time.Hour),
+			}
+			m.Devices[addr], m.routes[addr] = d, []string{addr}
+			if i < tc.working {
+				before := *d
+				d.Phase = updating
+				j.Report(&m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+			}
+		}
+		s := j.Snapshot(&m, View{Mode: applyMode, Synced: true}, now)
+		if len(s.Attempts) != tc.working || s.Releases[0].Outlook != tc.outlook ||
+			len(s.Queue) != tc.devices-tc.working || tc.pacing != "" && !strings.Contains(s.Queue[0], tc.pacing+" after") {
+			t.Fatal(tc, s.Attempts, s.Releases, s.Queue)
+		}
+	}
+}
+
+func TestOutsideAttemptsProgressBesideOwn(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	a, b := &Observation{
+		Name: "a", Address: "a", Vendor: "Example", Model: "P", Installed: 1, Target: 2, Supported: true,
+		Available: true, Online: true, Reported: true, PowerSource: "Mains", Phase: updating,
+	}, &Observation{
+		Name: "b", Address: "b", Vendor: "Example", Model: "Q", Installed: 2, Target: 2, Supported: true,
+		Online: true, Reported: true, PowerSource: "Mains", Phase: idle,
+	}
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": a, "b": b},
+		routes: map[string][]string{"a": {"a"}, "b": {"b"}},
+	}
+	j := new(NewJournal())
+	own := &Attempt{Address: "a", Release: a.Key(), Stage: updating, Target: 2, Owned: true, Since: now}
+	j.Active = own
+	j.Outside = map[string]*Attempt{
+		"b": {Address: "b", Release: b.Key(), Stage: recovering, Target: 2, Since: now.Add(-2 * time.Hour)},
+		"c": {Address: "c", Release: "gone", Stage: recovering, Target: 2, Since: now.Add(-49 * time.Hour)},
+	}
+	if req := j.Tick(&m, now, "tx"); req != nil {
+		t.Fatal(req)
+	}
+	if j.Active != own || len(j.Outside) != 0 || j.Releases[b.Key()].Hold != "b: no report since installing" ||
+		!strings.Contains(j.History[len(j.History)-1].Text, "Left the inventory") {
+		t.Fatal("outside attempts did not run beside Zota's own", j.Active, j.Outside, j.Releases, j.History)
+	}
+}
+
+func TestHoldFromSeveralDevicesIsNotLifted(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	device := func(addr string) *Observation {
+		return &Observation{
+			Name: addr, Address: addr, Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+			Supported: true, Available: true, Online: true, Reported: true, PowerSource: "Mains", Phase: available,
+			QuietSince: now.Add(-2 * time.Hour),
+		}
+	}
+	a, b := device("a"), device("b")
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": a, "b": b},
+		routes: map[string][]string{"a": {"a"}, "b": {"b"}},
+	}
+	j := new(NewJournal())
+	key := a.Key()
+	j.Releases[key] = &Release{Hold: "a: reports firmware 1, not 2"}
+	update := func(at time.Time) {
+		before := *b
+		b.Phase = updating
+		j.Report(&m, b, before, ReportEvent{Fields: map[string]any{}}, at)
+		b.Installed, b.Phase = 2, idle
+		j.Report(&m, b, before, ReportEvent{Fields: map[string]any{}}, at)
+	}
+	update(now)
+	j.Tick(&m, now.Add(2*time.Hour), "tx")
+	r := j.Releases[key]
+	if r.Hold != "b: no report since installing" || !r.Shared {
+		t.Fatal("second device's hold not recorded as shared", r)
+	}
+	b.Installed, b.Phase = 1, available
+	later := now.Add(3 * time.Hour)
+	update(later)
+	b.LastSeen = later.Add(time.Second)
+	j.Report(&m, b, *b, ReportEvent{Fields: map[string]any{"linkquality": float64(1)}}, b.LastSeen)
+	if len(j.attempts()) != 0 || r.Hold != "b: no report since installing" || !r.Recovered["b"] ||
+		j.History[len(j.History)-1].Text != "Verified on firmware 2" {
+		t.Fatal("one device's recovery lifted a hold two devices caused", r, j.History)
+	}
+}
+
+func TestPreflightGivesWayToOutsideUpdate(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	device := func(addr, model string) *Observation {
+		return &Observation{
+			Name: addr, Address: addr, Vendor: "Example", Model: model, Installed: 1, Target: 2,
+			Supported: true, Available: true, Online: true, Reported: true, PowerSource: "Mains", Phase: available,
+			Actuator: true, Output: "OFF", Restore: previous, RestoreProperty: "power_on_behavior",
+			QuietSince: now.Add(-2 * time.Hour),
+		}
+	}
+	a, b := device("a", "P"), device("b", "Q")
+	b.QuietSince = now
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": a, "b": b},
+		routes: map[string][]string{"a": {"a"}, "b": {"b"}},
+	}
+	j := new(NewJournal())
+	if req := j.Tick(&m, now, "tx"); req == nil || req.Topic != "a/get" {
+		t.Fatal(req)
+	}
+	before := *b
+	b.Installed, b.Phase = 2, idle
+	j.Report(&m, b, before, ReportEvent{Fields: map[string]any{}}, now)
+	if j.Outside["b"] == nil || j.Outside["b"].Stage != recovering {
+		t.Fatal("outside update not tracked during preflight", j.Outside)
+	}
+	now = now.Add(time.Second)
+	a.LastSeen = now
+	fields := map[string]any{stateField: "OFF", a.RestoreProperty: previous}
+	if req := j.Report(&m, a, *a, ReportEvent{Fields: fields}, now); req != nil || j.Active != nil || len(j.Outside) != 1 {
+		t.Fatal("update requested while an outside update was unverified", req, j.attempts())
+	}
+}
+
+func TestHeldReleaseCancelsOwnSchedule(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	d := &Observation{
+		Name: "sensor", Address: "s", Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+		Supported: true, Available: true, Online: true, Reported: true, PowerSource: battery, Phase: scheduled,
+	}
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"s": d},
+		routes: map[string][]string{"s": {"s"}},
+	}
+	j := new(NewJournal())
+	j.Active = &Attempt{
+		Address: "s", Release: d.Key(), Stage: scheduled, Target: 2, Owned: true, Started: now, Since: now,
+	}
+	if req := j.Tick(&m, now, "tx"); req != nil {
+		t.Fatal("unheld schedule canceled", req)
+	}
+	j.Releases[d.Key()] = &Release{Hold: "b: offline since installing"}
+	req := j.Tick(&m, now, "tx")
+	if req == nil || req.Topic != otaPath+"unschedule" || j.Active.Stage != canceling || j.Active.Stop != "release held" {
+		t.Fatal("held release kept the schedule", req, j.Active)
+	}
+	if s := j.Snapshot(&m, View{Mode: applyMode, Synced: true}, now); s.Decision != "Canceling the schedule for sensor" ||
+		!strings.HasPrefix(s.Detail, "Stopping: release held. Cancel requested") {
+		t.Fatal(s.Decision, s.Detail)
+	}
+	if j.Tick(&m, now.Add(time.Second), "tx") != nil {
+		t.Fatal("cancel repeated within a minute")
+	}
+	j.Response("unschedule", "ok", "tx", now)
+	if j.Active != nil || !j.Cooldowns["s"].IsZero() ||
+		j.History[len(j.History)-1].Text != "Schedule canceled: release held" {
+		t.Fatal(j.Active, j.Cooldowns, j.History)
+	}
+}
+
+func TestScheduleCancelRepeatsAfterHoldLifts(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	d := &Observation{
+		Name: "sensor", Address: "s", Vendor: "Example", Model: "P", Installed: 1, Target: 2,
+		Supported: true, Available: true, Online: true, Reported: true, PowerSource: battery, Phase: scheduled,
+	}
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"s": d},
+		routes: map[string][]string{"s": {"s"}},
+	}
+	j := new(NewJournal())
+	j.Active = &Attempt{
+		Address: "s", Release: d.Key(), Stage: scheduled, Target: 2, Owned: true, Started: now, Since: now,
+	}
+	j.Releases[d.Key()] = &Release{Hold: "b: offline since installing"}
+	if req := j.Tick(&m, now, "tx"); req == nil || req.Topic != otaPath+"unschedule" {
+		t.Fatal("held release kept the schedule", req)
+	}
+	j.Response("unschedule", "error", "tx", now)
+	j.Releases[d.Key()].Hold = ""
+	now = now.Add(time.Minute)
+	if req := j.Tick(&m, now, "again"); req == nil || req.Topic != otaPath+"unschedule" || j.Active.Stage != canceling {
+		t.Fatal("refused cancellation not repeated once the hold lifted", req, j.Active)
+	}
+	j.Response("unschedule", "ok", "again", now)
+	if j.Active != nil || !j.Cooldowns["s"].IsZero() {
+		t.Fatal(j.Active, j.Cooldowns)
+	}
+}
+
+func TestRecoveryReadWaitsToSettle(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	d := &Observation{
+		Name: "dimmer", Address: "a", Vendor: "Example", Model: "P", Installed: 2, Target: 2, Phase: idle,
+		Supported: true, Online: true, Reported: true, PowerSource: "Mains", Actuator: true, Output: "OFF",
+		RestoreProperty: "power_on_behavior", Restore: previous,
+	}
+	m := Mesh{
+		Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d},
+		routes: map[string][]string{"a": {"a"}},
+	}
+	j := new(NewJournal())
+	j.Active = &Attempt{
+		Address: "a", Release: d.Key(), Stage: recovering, Expected: "OFF", ExpectedRestore: previous, Target: 2,
+		Since: now, Owned: true,
+	}
+	if req := j.Tick(&m, now.Add(settleDelay-time.Second), "tx"); req != nil {
+		t.Fatal("read before the device settled", req)
+	}
+	d.LastSeen = now
+	if j.Report(&m, d, *d, ReportEvent{Fields: map[string]any{stateField: "OFF"}}, now); j.Active == nil {
+		t.Fatal("verified on a report from before the installation")
+	}
+	if req := j.Tick(&m, now.Add(settleDelay), "tx"); req == nil || req.Topic != "a/get" {
+		t.Fatal("no read after the device settled", req)
+	}
+}
+
+func TestAbortOnUse(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1750000000, 0)
+	setup := func(stage string) (*Journal, *Mesh, *Observation) {
+		d := &Observation{
+			Name: "dimmer", Address: "a", Vendor: "Example", Model: "P", Installed: 1, Target: 2, Phase: updating,
+			Supported: true, Online: true, Reported: true, PowerSource: "Mains", Actuator: true, Output: "OFF",
+			RestoreProperty: "power_on_behavior", Restore: previous, transferred: 40,
+		}
+		m := &Mesh{
+			Online: true, inventory: []entry{}, groups: []group{}, Devices: map[string]*Observation{"a": d},
+			routes: map[string][]string{"a": {"a"}},
+		}
+		j := new(NewJournal())
+		j.Active = &Attempt{
+			Address: "a", Release: d.Key(), Stage: stage, Expected: "OFF", ExpectedRestore: previous, Target: 2,
+			Started: now.Add(-time.Minute), Since: now.Add(-time.Minute), Transaction: "tx", Owned: true,
+		}
+		return j, m, d
+	}
+	abort := func(j *Journal, m *Mesh, reason string) {
+		t.Helper()
+		req := j.Tick(m, now, "next")
+		if req == nil || req.Topic != otaPath+"update/abort" || req.Body["transaction"] != "tx" ||
+			j.Active.Stage != aborting || j.Active.Stop != reason {
+			t.Fatal("no abort", req, j.Active)
+		}
+		if j.Tick(m, now.Add(time.Minute), "later") != nil {
+			t.Fatal("abort repeated")
+		}
+	}
+	ended := func(j *Journal, reason string) {
+		t.Helper()
+		last := j.History[len(j.History)-1]
+		if j.Active != nil || len(j.Cooldowns) != 0 || last.Kind != deferred || last.Text != "Transfer aborted: "+reason {
+			t.Fatal(j.Active, j.Cooldowns, last)
+		}
+	}
+
+	j, m, d := setup(updating)
+	if j.Tick(m, now, "next") != nil {
+		t.Fatal("unused device aborted")
+	}
+	d.lastUse = now
+	abort(j, m, "device used")
+	if s := j.Snapshot(m, View{Mode: applyMode, Synced: true}, now); s.Decision != "Aborting the update of dimmer" ||
+		!strings.HasPrefix(s.Detail, "Stopping: device used. Abort requested") || s.Devices[0].Eligibility != "Aborting" {
+		t.Fatal(s.Decision, s.Detail, s.Devices[0])
+	}
+	before := *d
+	d.Phase = available
+	j.Report(m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+	ended(j, "device used")
+
+	j, m, d = setup(updating)
+	d.lastUse = now
+	abort(j, m, "device used")
+	j.Response("update", "OTA update of 'dimmer' failed (OTA for device a was aborted)", "tx", now)
+	ended(j, "device used")
+
+	j, m, d = setup(updating)
+	d.lastUse = now
+	abort(j, m, "device used")
+	j.Response("update", "ok", "tx", now)
+	if a := j.Active; a == nil || a.Stage != recovering || a.Stop != "" || !a.ReadAt.IsZero() {
+		t.Fatal("abort that came too late stopped verification or counted as the readback", a)
+	}
+
+	j, m, d = setup(updating)
+	d.lastUse = now
+	abort(j, m, "device used")
+	d.Phase, d.transferred = available, 0
+	if j.Tick(m, now.Add(time.Second), "later") != nil {
+		t.Fatal("request after the transfer ended")
+	}
+	ended(j, "device used")
+
+	j, m, d = setup(sent)
+	d.Phase, d.lastUse = available, now
+	if j.Tick(m, now, "next") != nil || j.Active.Stop != "device used" {
+		t.Fatal("abort sent before the transfer began", j.Active)
+	}
+	if s := j.Snapshot(m, View{Mode: applyMode, Synced: true}, now); !strings.HasSuffix(s.Detail,
+		"Stopping: device used; aborts while blocks are still transferring.") {
+		t.Fatal(s.Detail)
+	}
+	before = *d
+	d.Phase = updating
+	j.Report(m, d, before, ReportEvent{Fields: map[string]any{}}, now)
+	if j.Active.Stage != updating || j.Active.Stop != "device used" {
+		t.Fatal(j.Active)
+	}
+	abort(j, m, "device used")
+
+	j, m, d = setup(updating)
+	d.lastUse, d.transferred = now, 100
+	if j.Tick(m, now, "next") != nil || j.Active.Stage != updating {
+		t.Fatal("abort sent after the transfer finished", j.Active)
+	}
+
+	j, m, _ = setup(updating)
+	j.Releases[j.Active.Release] = &Release{Hold: "b: offline since installing"}
+	abort(j, m, "release held")
+
+	j, m, d = setup(updating)
+	j.Active.Owned = false
+	d.lastUse = now
+	if j.Tick(m, now, "next") != nil || j.Active.Stop != "" {
+		t.Fatal("aborted an update started outside Zota", j.Active)
 	}
 }
 
