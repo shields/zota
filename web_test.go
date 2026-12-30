@@ -53,7 +53,7 @@ func TestWeb(t *testing.T) {
 	w.Set(Status{
 		Mode: "observe", Ready: true, Detail: "<why>", Waiting: []string{"silent"}, WaitingMore: 2,
 		Queue: []string{"first"}, QueueMore: 3, Holds: []HoldRow{{"key", "mismatch"}},
-		Releases: []ReleaseRow{{"Example P", "1 verified", "Observing"}},
+		Releases: []ReleaseRow{{Name: "Example P", Verified: 1, Pending: 2, Outlook: "Observing"}},
 		History:  []HistoryRow{{"2026-12-04 08:00", "prism", "Verified", verified}},
 		Older:    []HistoryRow{{At: "2026-12-03 08:00", Text: "Resumed"}},
 		Devices: []DeviceRow{
@@ -74,7 +74,8 @@ func TestWeb(t *testing.T) {
 		"Version 20261203.1", "1 of 2 eligible", ">Eligible<", ">In use<", "release held", "output ON", "15 W", "+1 more",
 		`<p class="detail">&lt;why&gt;</p>`, "<li>silent</li></ul><small>and 2 more",
 		"<li>first</li></ol><small>and 3 more</small>",
-		"<code>key</code> · mismatch", "<strong>Example P</strong> · 1 verified<br>Observing",
+		"<code>key</code> · mismatch", "<strong>Example P</strong> · 1 verified · 2 pending",
+		`<progress aria-label="Verified devices for Example P" max="3" value="1"></progress>Observing`,
 		`<li data-kind="verified"><time>2026-12-04 08:00</time><span><strong>prism</strong> · Verified</span></li>`,
 		`Earlier activity (1)</summary><ol class="history"><li data-kind=""><time>2026-12-03 08:00</time><span>Resumed<`,
 		"<dd>09:00 UTC</dd>", "<dt>Last action</dt><dd>Scheduled</dd>",
@@ -82,6 +83,14 @@ func TestWeb(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatal(want)
 		}
+	}
+	if strings.Contains(body, "Firmware transfer for") {
+		t.Fatal("unexpected transfer")
+	}
+	w.Set(Status{Devices: []DeviceRow{{Name: "Lamp", Transfer: new(0.0)}}})
+	const zero = `<progress aria-label="Firmware transfer for Lamp" max="100" value="0"></progress>`
+	if !strings.Contains(check("/", 200).Body.String(), zero) {
+		t.Fatal("missing zero transfer")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

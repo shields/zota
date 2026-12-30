@@ -1088,7 +1088,7 @@ func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 		t, r := groups[key], j.release(key)
 		row := ReleaseRow{
 			Name:     t.name,
-			Progress: fmt.Sprintf("%d verified · %d pending", len(r.Recovered), t.pending),
+			Verified: len(r.Recovered), Pending: t.pending,
 		}
 		total := max(0, r.Next().Sub(now))
 		for done := max(len(t.working), 1); done < t.pending; done++ {
@@ -1124,6 +1124,13 @@ func (j *Journal) releases(now time.Time, ranked []rankedDevice) []ReleaseRow {
 func holdText(m *Mesh, r Release) string {
 	address, reason := r.holder()
 	return strings.TrimSuffix(m.name(address)+": "+reason, ": ")
+}
+
+func (d *Observation) transferPercent() *float64 {
+	if d.Phase != updating || d.Progress == "" || d.transferred < 0 || d.transferred > 100 {
+		return nil
+	}
+	return new(d.transferred)
 }
 
 // Snapshot describes the current plans and recent actions without starting an update.
@@ -1202,6 +1209,7 @@ func (j *Journal) Snapshot(m *Mesh, v View, now time.Time) Status {
 			Name: d.Name, Model: d.Model, Decision: eligibleStatus, Eligibility: "Eligible", Version: "—",
 			QuietCause: d.QuietCause, Online: d.Online, PowerSource: d.PowerSource, Last: latest[d.Address],
 			UpdateAvailable: d.Available && d.Target > d.Installed,
+			Transfer:        d.transferPercent(),
 		}
 		for _, b := range item.reasons {
 			reason := b.detail

@@ -37,13 +37,22 @@ type DeviceRow struct {
 	QuietCause, PowerSource, Output, Restore, Load, Last          string
 	Online, UpdateAvailable                                       bool
 	Reasons                                                       []string
+	Transfer                                                      *float64
 }
 
 // HoldRow names a held release by the key that resumes it.
 type HoldRow struct{ Key, Reason string }
 
 // ReleaseRow summarizes the rollout of one firmware version.
-type ReleaseRow struct{ Name, Progress, Outlook string }
+type ReleaseRow struct {
+	Name, Outlook     string
+	Verified, Pending int
+}
+
+// Total counts only devices verified or pending for this release. The inventory can change during a rollout.
+func (r ReleaseRow) Total() int {
+	return r.Verified + r.Pending
+}
 
 // HistoryRow describes one recorded action.
 type HistoryRow struct{ At, Device, Text, Kind string }
