@@ -18,4 +18,22 @@
     "github>shields/right-answers//renovate/base.json5",
     "github>shields/right-answers//renovate/go.json5",
   ],
+  customManagers: [
+    {
+      customType: "regex",
+      managerFilePatterns: ["/^\\.ko\\.yaml$/"],
+      matchStrings: [
+        "defaultBaseImage:\\s*(?<depName>[^\\s:]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
+      ],
+      datasourceTemplate: "docker",
+    },
+    {
+      customType: "regex",
+      managerFilePatterns: ["/^scripts/test-image\\.sh$/"],
+      matchStrings: [
+        "broker_image='(?<depName>[^\\s:']+):(?<currentValue>[^\\s@']+)@(?<currentDigest>sha256:[a-f0-9]{64})'",
+      ],
+      datasourceTemplate: "docker",
+    },
+  ],
 }
